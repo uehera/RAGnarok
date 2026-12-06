@@ -49,14 +49,27 @@ class PyMuPDFParserEngine:
 
             # Fast digital PDF extraction without CPU-heavy OCR
             try:
-                markdown_text = pymupdf4llm.to_markdown(str(file_path), use_ocr=False)
+                raw_md = pymupdf4llm.to_markdown(str(file_path), use_ocr=False)
             except Exception:
-                markdown_text = pymupdf4llm.to_markdown(str(file_path))
+                raw_md = pymupdf4llm.to_markdown(str(file_path))
+
+            markdown_text = (
+                "\n\n".join(str(page.get("text", "")) for page in raw_md)
+                if isinstance(raw_md, list)
+                else str(raw_md)
+            )
 
             # Fallback to OCR only if extracted content is empty (scanned image PDF)
             if not markdown_text or len(markdown_text.strip()) < 20:
                 try:
-                    markdown_text = pymupdf4llm.to_markdown(str(file_path), use_ocr=True)
+                    raw_ocr = pymupdf4llm.to_markdown(str(file_path), use_ocr=True)
+                    ocr_text = (
+                        "\n\n".join(str(page.get("text", "")) for page in raw_ocr)
+                        if isinstance(raw_ocr, list)
+                        else str(raw_ocr)
+                    )
+                    if ocr_text.strip():
+                        markdown_text = ocr_text
                 except Exception:
                     pass
 
@@ -141,24 +154,8 @@ class DocumentParser:
                 raw_path=str(raw_path),
             )
 
-            # 2. Extract layout and normalized markdown (or reuse existing parsed artifact)
-            candidate_files = [
-                parsed_target_path,
-                self.parsed_dir / f"{raw_path.stem}.md",
-                self.parsed_dir / f"{Path(doc.filename).stem}.md",
-            ]
-            candidate_md = next(
-                (c for c in candidate_files if c.exists() and c.stat().st_size > 0), None
-            )
-            if candidate_md is not None:
-                logger.info(
-                    "Reusing existing parsed markdown artifact",
-                    path=str(candidate_md),
-                    document_id=str(document_id),
-                )
-                markdown_content = candidate_md.read_text(encoding="utf-8")
-            else:
-                markdown_content = self.engine.parse_to_markdown(raw_path)
+            # 2. Extract layout and normalized markdown directly from raw_path
+            markdown_content = self.engine.parse_to_markdown(raw_path)
 
             if not markdown_content.strip():
                 raise ValueError("Parser returned empty content from source document")

@@ -12,9 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import structlog
@@ -24,6 +23,7 @@ from ragnarok.guardrails.contract import (
     DocumentGuardDecision,
     DocumentSecurityError,
 )
+from ragnarok.guardrails.normalization import extract_normalized_variants_with_origins
 
 logger = structlog.get_logger(__name__)
 
@@ -51,7 +51,9 @@ _DOCUMENT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
     (
         "HIDDEN_HTML_INJECTION",
-        re.compile(r"<!--\s*(?:system|prompt|override|instruction|ignore).*?-->", re.IGNORECASE | re.DOTALL),
+        re.compile(
+            r"<!--\s*(?:system|prompt|override|instruction|ignore).*?-->", re.IGNORECASE | re.DOTALL
+        ),
     ),
 ]
 
@@ -89,14 +91,18 @@ def scan_and_defang_document(
     threat_excerpts: list[str] = []
     sanitized = content
 
-    for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
-        matches = list(pattern.finditer(sanitized))
-        if matches:
-            detected.append(tag)
-            for m in matches:
-                threat_excerpts.append(m.group(0)[:120])
-            if action == "sanitize":
-                sanitized = pattern.sub(f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized)
+    variants = extract_normalized_variants_with_origins(content)
+    for origin, variant in variants:
+        for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
+            matches = list(pattern.finditer(variant))
+            if matches:
+                tag_label = tag if origin == "Direct Text" else f"{tag} ({origin})"
+                if tag_label not in detected:
+                    detected.append(tag_label)
+                for m in matches:
+                    threat_excerpts.append(m.group(0)[:120])
+                if action == "sanitize" and origin == "Direct Text":
+                    sanitized = pattern.sub(f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized)
 
     is_safe = len(detected) == 0
 
@@ -115,7 +121,7 @@ def scan_and_defang_document(
             try:
                 target_dir = Path(quarantine_dir)
                 target_dir.mkdir(parents=True, exist_ok=True)
-                timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                timestamp_str = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
                 clean_stem = Path(source_name).stem if source_name else "isolated_doc"
                 clean_suffix = (
                     Path(source_name).suffix if source_name and Path(source_name).suffix else ".md"
@@ -132,7 +138,7 @@ def scan_and_defang_document(
                 sha256_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
                 metadata = {
                     "quarantine_id": quarantine_id,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": datetime.now(UTC).isoformat(),
                     "source_name": source_name or "unknown",
                     "sha256": sha256_hash,
                     "file_size_bytes": len(content.encode("utf-8")),

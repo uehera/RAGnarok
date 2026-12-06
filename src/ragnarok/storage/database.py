@@ -7,9 +7,10 @@ using embedded DuckDB with strict resource management and thread safety.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,37 @@ class DuckDBConnectionWrapper:
         pass
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def is_protected_production_db_path(db_path: str | Path) -> bool:
+    """Return True if db_path targets a protected production, backup, or experiment DuckDB file."""
+    raw = str(db_path)
+    if raw == ":memory:":
+        return False
+    resolved = Path(raw).expanduser().resolve()
+    if resolved.name.startswith("ragnarok.duckdb") and resolved.parent in {
+        (_REPO_ROOT / "data").resolve(),
+        (_REPO_ROOT / "data" / "db").resolve(),
+    }:
+        return True
+    exp_dir = (_REPO_ROOT / "data" / "experiments").resolve()
+    return resolved.parent == exp_dir or exp_dir in resolved.parents
+
+
+def assert_safe_db_path(db_path: str | Path, allow_prod_db: bool = False) -> None:
+    """Reject protected production/experiment DB paths when isolation is enforced."""
+    if allow_prod_db:
+        return
+    in_isolated_mode = (
+        os.environ.get("RAGNAROK_FORBID_PROD_DB") == "1" or "PYTEST_CURRENT_TEST" in os.environ
+    )
+    if in_isolated_mode and is_protected_production_db_path(db_path):
+        raise PermissionError(
+            f"Refusing to open protected DuckDB path in isolated/test mode: {db_path}"
+        )
+
+
 class DatabasePool:
     """
     Stateful service managing DuckDB connection lifecycle.
@@ -109,12 +141,15 @@ class DatabasePool:
         max_connections: int = 10,
         timeout_seconds: float = 30.0,
         db_path: str | None = None,
+        allow_prod_db: bool = False,
     ) -> None:
         raw = db_path or database_url
         if raw.startswith("postgresql://") or raw.startswith("postgres://"):
             self.db_path = "data/db/ragnarok.duckdb"
         else:
             self.db_path = raw
+
+        assert_safe_db_path(self.db_path, allow_prod_db=allow_prod_db)
 
         self.database_url = self.db_path
         self.min_connections = min_connections
@@ -188,10 +223,8 @@ class DatabasePool:
         """Closes the connection manager."""
         with self._lock:
             if self._conn is not None:
-                try:
+                with suppress(Exception):
                     self._conn.close()
-                except Exception:
-                    pass
                 self._conn = None
             self._is_closed = True
 
@@ -205,3 +238,31 @@ class DatabasePool:
         exc_tb: Any,
     ) -> None:
         self.close()
+
+
+_POOL_REGISTRY: dict[str, DatabasePool] = {}
+_POOL_REGISTRY_LOCK = threading.RLock()
+
+
+def get_db_pool(db_path: str = "data/db/ragnarok.duckdb") -> DatabasePool:
+    """Returns a shared, thread-safe DatabasePool instance for the given DuckDB path."""
+    if db_path.startswith("postgresql://") or db_path.startswith("postgres://"):
+        normalized = "data/db/ragnarok.duckdb"
+    else:
+        normalized = db_path
+
+    assert_safe_db_path(normalized)
+    with _POOL_REGISTRY_LOCK:
+        pool = _POOL_REGISTRY.get(normalized)
+        if pool is None or pool.is_closed:
+            pool = DatabasePool(db_path=normalized)
+            _POOL_REGISTRY[normalized] = pool
+        return pool
+
+
+def close_all_pools() -> None:
+    """Closes all registered DatabasePool instances cleanly on process shutdown."""
+    with _POOL_REGISTRY_LOCK:
+        for pool in _POOL_REGISTRY.values():
+            pool.close()
+        _POOL_REGISTRY.clear()

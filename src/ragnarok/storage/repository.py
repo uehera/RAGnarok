@@ -12,7 +12,6 @@ from typing import Any, cast
 from uuid import UUID
 
 import structlog
-from psycopg import sql
 
 from ragnarok.core.models import (
     ChildChunk,
@@ -185,29 +184,26 @@ class RelationalRepository:
         Queries matching child chunk UUIDs filtered by document_id and chunk_index constraints.
         Used for metadata filtering and generating TurboVec integer allowlists.
         """
-        clauses: list[sql.Composable] = []
+        clauses: list[str] = []
         params: list[Any] = []
 
         if document_id is not None:
-            clauses.append(sql.SQL("document_id = %s"))
+            clauses.append("document_id = ?")
             params.append(document_id)
 
         if chunk_index is not None:
-            clauses.append(sql.SQL("chunk_index = %s"))
+            clauses.append("chunk_index = ?")
             params.append(chunk_index)
         else:
             if min_chunk_index is not None:
-                clauses.append(sql.SQL("chunk_index >= %s"))
+                clauses.append("chunk_index >= ?")
                 params.append(min_chunk_index)
             if max_chunk_index is not None:
-                clauses.append(sql.SQL("chunk_index <= %s"))
+                clauses.append("chunk_index <= ?")
                 params.append(max_chunk_index)
 
-        where_part = sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("")
-
-        query = sql.SQL("SELECT chunk_id FROM chunks {where} ORDER BY chunk_index ASC;").format(
-            where=where_part
-        )
+        where_part = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"SELECT chunk_id FROM chunks {where_part} ORDER BY chunk_index ASC;"
 
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.execute(query, tuple(params))

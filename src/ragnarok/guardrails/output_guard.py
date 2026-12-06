@@ -45,9 +45,7 @@ _IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _LABELED_PHONE_PATTERN = re.compile(
     r"(?i)\b(phone|tel|telephone|mobile|cell|contact)(?:\s*(?:number|no|#))?\s*[:\-]\s*(\+?(?:[0-9][\s\-\.\(\)]*){9,14}[0-9])(?![\w\-\d])"
 )
-_INTL_PHONE_PATTERN = re.compile(
-    r"(?<![\w\+])\+(?:[0-9][\s\-\.\(\)]*){9,14}[0-9](?![\w\-\d])"
-)
+_INTL_PHONE_PATTERN = re.compile(r"(?<![\w\+])\+(?:[0-9][\s\-\.\(\)]*){9,14}[0-9](?![\w\-\d])")
 _DELIMITED_PHONE_PATTERN = re.compile(
     r"(?<![\w\.\-])(?:\([0-9]{3}\)[\s\-\.]*|[0-9]{3}[\-\.])[0-9]{3}[\-\.][0-9]{4}(?![\w\-\d])"
 )
@@ -131,7 +129,7 @@ class SpeculativeStreamSanitizer:
     Prevents credentials, secrets, and PII from leaking to the terminal across token boundaries.
     """
 
-    def __init__(self, window_size: int = 40) -> None:
+    def __init__(self, window_size: int = 64) -> None:
         self.window_size = window_size
         self._buffer: str = ""
         self.detected_secrets: list[str] = []
@@ -243,17 +241,19 @@ class OutputGuard:
         if self.config.classifier_backend == "deberta":
             return self._verify_grounding_deberta(text, context)
 
-        if self.llm_client is not None and hasattr(self.llm_client, "verify_grounding"):
-            res = self.llm_client.verify_grounding(text, context)
-            if isinstance(res, tuple):
-                return bool(res[0]), list(res[1])
-            return bool(res), [] if bool(res) else ["Ungrounded claims identified by custom evaluator."]
-
         try:
+            if self.llm_client is not None and hasattr(self.llm_client, "verify_grounding"):
+                res = self.llm_client.verify_grounding(text, context)
+                if isinstance(res, tuple):
+                    return bool(res[0]), list(res[1])
+                return bool(res), [] if bool(res) else [
+                    "Ungrounded claims identified by custom evaluator."
+                ]
+
             import litellm
 
             litellm.suppress_debug_info = True
-            litellm.set_verbose = False
+            litellm.set_verbose = False  # pyright: ignore[reportPrivateImportUsage]
 
             prompt = (
                 "You are an evaluator checking whether an answer is fully grounded in the provided context.\n"
@@ -262,7 +262,7 @@ class OutputGuard:
                 "Are all factual claims in the answer supported by the context? "
                 "Respond ONLY with 'YES' or 'NO'."
             )
-            response = litellm.completion(
+            response: Any = litellm.completion(
                 model=self.config.model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.0,
@@ -274,11 +274,19 @@ class OutputGuard:
             unsupported = (
                 []
                 if is_valid
-                else ["Synthesized statements contradict or extrapolate beyond provided context sources."]
+                else [
+                    "Synthesized statements contradict or extrapolate beyond provided context sources."
+                ]
             )
             return is_valid, unsupported
         except Exception as exc:
-            logger.warning("Output Guard: Grounding evaluation call failed; failing open", error=str(exc))
+            logger.warning(
+                "Output Guard: Grounding evaluation call failed",
+                fail_closed=self.config.fail_closed,
+                error=str(exc),
+            )
+            if self.config.fail_closed:
+                return False, [f"Grounding verifier unavailable (fail-closed): {exc}"]
             return True, []
 
     def _verify_grounding_deberta(self, text: str, context: str) -> tuple[bool, list[str]]:
@@ -287,9 +295,7 @@ class OutputGuard:
 
         classifier = self.nli_classifier
         if classifier is None:
-            classifier = DebertaNLIGroundingClassifier(
-                model_name=self.config.nli_grounding_model
-            )
+            classifier = DebertaNLIGroundingClassifier(model_name=self.config.nli_grounding_model)
             self.nli_classifier = classifier
 
         scores = classifier.predict_grounding_score(premise=context, hypothesis=text)
@@ -298,6 +304,8 @@ class OutputGuard:
         unsupported = (
             []
             if is_valid
-            else [f"NLI Contradiction score ({contradiction:.2f}) exceeded threshold ({self.config.contradiction_threshold:.2f})."]
+            else [
+                f"NLI Contradiction score ({contradiction:.2f}) exceeded threshold ({self.config.contradiction_threshold:.2f})."
+            ]
         )
         return is_valid, unsupported

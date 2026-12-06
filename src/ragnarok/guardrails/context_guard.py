@@ -12,7 +12,6 @@ reaches the LLM generation stage.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
 
 from ragnarok.core.config import GuardrailsConfig
 from ragnarok.guardrails.document_guard import _DOCUMENT_INJECTION_PATTERNS
+from ragnarok.guardrails.normalization import extract_normalized_variants_with_origins
 
 logger = structlog.get_logger(__name__)
 
@@ -96,27 +96,33 @@ class ContextSecurityGuard:
             threat_snippets: list[str] = []
             sanitized_content = content
 
-            # Evaluate each injection pattern against parent text
-            for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
-                matches = list(pattern.finditer(sanitized_content))
-                if matches:
-                    detected_tags.append(tag)
-                    for m in matches:
-                        threat_snippets.append(m.group(0)[:120])
-                    if self.action == "sanitize":
-                        sanitized_content = pattern.sub(
-                            f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized_content
-                        )
+            # Evaluate each injection pattern against raw and de-obfuscated parent text
+            variants = extract_normalized_variants_with_origins(content)
+            for origin, variant in variants:
+                for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
+                    matches = list(pattern.finditer(variant))
+                    if matches:
+                        tag_label = tag if origin == "Direct Text" else f"{tag} ({origin})"
+                        if tag_label not in detected_tags:
+                            detected_tags.append(tag_label)
+                        for m in matches:
+                            threat_snippets.append(m.group(0)[:120])
+                        if self.action == "sanitize" and origin == "Direct Text":
+                            sanitized_content = pattern.sub(
+                                f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized_content
+                            )
 
             if detected_tags:
                 all_threats.extend(detected_tags)
                 for tag, snippet in zip(detected_tags, threat_snippets, strict=False):
-                    threat_details.append({
-                        "parent_chunk_id": str(parent.parent_chunk_id),
-                        "filename": parent.filename,
-                        "tag": tag,
-                        "snippet": snippet,
-                    })
+                    threat_details.append(
+                        {
+                            "parent_chunk_id": str(parent.parent_chunk_id),
+                            "filename": parent.filename,
+                            "tag": tag,
+                            "snippet": snippet,
+                        }
+                    )
 
                 logger.warning(
                     "Context Guard: Threat detected in retrieved parent context",

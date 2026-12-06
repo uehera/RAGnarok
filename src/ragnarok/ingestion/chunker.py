@@ -53,10 +53,8 @@ class TiktokenCounter:
                 return len(self._encoding.encode(text))
             except Exception:
                 pass
-        # Robust offline fallback: approximate English token count (~4 chars / token)
-        words = len(text.split())
-        chars = len(text)
-        return max(1, max(words, chars // 4))
+        # Robust offline fallback: linear char-based approximation (~4 chars / token)
+        return max(1, (len(text) + 3) // 4)
 
 
 class AutoTokenizerCounter:
@@ -79,7 +77,11 @@ class AutoTokenizerCounter:
             # 1. Check local FastEmbed / models cache first
             cache_dirs = [
                 Path("models/fastembed_cache/models--Qdrant--bge-small-en-v1.5-onnx-Q/snapshots"),
-                Path(__file__).resolve().parents[3] / "models" / "fastembed_cache" / "models--Qdrant--bge-small-en-v1.5-onnx-Q" / "snapshots",
+                Path(__file__).resolve().parents[3]
+                / "models"
+                / "fastembed_cache"
+                / "models--Qdrant--bge-small-en-v1.5-onnx-Q"
+                / "snapshots",
                 Path("models/ms-marco-MiniLM-L-12-v2"),
             ]
             for c_dir in cache_dirs:
@@ -87,10 +89,14 @@ class AutoTokenizerCounter:
                     if c_dir.name == "snapshots":
                         subdirs = list(c_dir.glob("*"))
                         if subdirs and (subdirs[0] / "tokenizer.json").exists():
-                            self._tokenizer = AutoTokenizer.from_pretrained(str(subdirs[0]), local_files_only=True)
+                            self._tokenizer = AutoTokenizer.from_pretrained(
+                                str(subdirs[0]), local_files_only=True
+                            )
                             return
                     elif (c_dir / "tokenizer.json").exists():
-                        self._tokenizer = AutoTokenizer.from_pretrained(str(c_dir), local_files_only=True)
+                        self._tokenizer = AutoTokenizer.from_pretrained(
+                            str(c_dir), local_files_only=True
+                        )
                         return
 
             # 2. Attempt local HF cache loading

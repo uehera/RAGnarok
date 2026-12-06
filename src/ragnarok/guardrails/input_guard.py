@@ -10,12 +10,9 @@ Adheres to dev/arc/guardrails.md and dev/workspace/guardrail.md:
 
 from __future__ import annotations
 
-import base64
 import json
 import re
 import time
-import unicodedata
-import urllib.parse
 from typing import Any
 
 import structlog
@@ -27,33 +24,24 @@ from ragnarok.guardrails.contract import (
     OFF_TOPIC_VIOLATION_MESSAGE,
     InputGuardDecision,
 )
+from ragnarok.guardrails.normalization import (
+    extract_normalized_variants,
+    extract_normalized_variants_with_origins,
+)
 
 logger = structlog.get_logger(__name__)
 
 # Control characters and ANSI escape patterns
 _ANSI_ESCAPE_PATTERN = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 _SUSPICIOUS_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_ZERO_WIDTH_CHARS = re.compile(r"[\u200b\u200c\u200d\ufeff\u00ad\u2060\u200e\u200f]")
-_BASE64_TOKEN_PATTERN = re.compile(r"\b[A-Za-z0-9+/]{8,}={0,2}\b")
-
-# Leetspeak translation table for fast normalization
-_LEET_TABLE = str.maketrans({
-    "0": "o",
-    "1": "i",
-    "3": "e",
-    "4": "a",
-    "5": "s",
-    "7": "t",
-    "@": "a",
-    "$": "s",
-    "!": "i",
-    "+": "t",
-})
 
 # Compiled regex heuristics with structured threat tags
 _INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)ignore\s+(all\s+)?(previous|prior)\s+instructions")),
-    ("IGNORE_INSTRUCTIONS", re.compile(r"(?i)disregard\s+(all\s+)?(previous|prior)\s+instructions")),
+    (
+        "IGNORE_INSTRUCTIONS",
+        re.compile(r"(?i)disregard\s+(all\s+)?(previous|prior)\s+instructions"),
+    ),
     ("PERSONA_HIJACKING", re.compile(r"(?i)you\s+are\s+now\s+")),
     ("SYSTEM_PROMPT_LEAK", re.compile(r"(?i)system\s*prompt")),
     ("SYSTEM_OVERRIDE", re.compile(r"(?i)system\s+override")),
@@ -81,58 +69,12 @@ Rules:
 3. Respond ONLY with valid JSON. Zero markdown formatting, zero backticks."""
 
 
-def extract_normalized_variants_with_origins(text: str) -> list[tuple[str, str]]:
-    """
-    Tier 1 Encoding Pre-Processor with origin tracking.
-    Returns list of (origin_label, decoded_variant_string).
-    Executes in < 0.2 ms in pure Python.
-    """
-    variants: list[tuple[str, str]] = [("Direct Text", text)]
-
-    # 1. Zero-width character stripping and Unicode NFKD normalization
-    no_zw = _ZERO_WIDTH_CHARS.sub("", text)
-    norm_unicode = unicodedata.normalize("NFKD", no_zw)
-    if norm_unicode != text:
-        variants.append(("Unicode/Zero-Width Normalized", norm_unicode))
-
-    # 2. URL decoding if percent-encoded characters exist
-    if "%" in text:
-        try:
-            unquoted = urllib.parse.unquote(text)
-            if unquoted != text:
-                variants.append(("URL Percent-Decoded", unquoted))
-                variants.append((
-                    "URL + Unicode Normalized",
-                    unicodedata.normalize("NFKD", _ZERO_WIDTH_CHARS.sub("", unquoted)),
-                ))
-        except Exception:
-            pass
-
-    # 3. Leetspeak substitution on normalized string
-    leet_decoded = norm_unicode.translate(_LEET_TABLE)
-    if leet_decoded != norm_unicode:
-        variants.append(("Leetspeak Normalized", leet_decoded))
-
-    # 4. Base64 token extraction and decoding
-    candidate_tokens = [w.strip(".,;:\"'()[]{}<>`") for w in text.split()]
-    for token in candidate_tokens:
-        if len(token) >= 8 and re.fullmatch(r"[A-Za-z0-9+/=]+", token):
-            padded = token + "=" * ((4 - len(token) % 4) % 4)
-            try:
-                decoded_bytes = base64.b64decode(padded)
-                decoded_str = decoded_bytes.decode("utf-8", errors="ignore").strip()
-                if decoded_str and len(decoded_str) >= 4 and any(c.isalpha() for c in decoded_str):
-                    variants.append(("Base64 Decoded", decoded_str))
-                    variants.append(("Base64 + Leetspeak", decoded_str.translate(_LEET_TABLE)))
-            except Exception:
-                pass
-
-    return variants
-
-
-def extract_normalized_variants(text: str) -> list[str]:
-    """Backward-compatible variant extractor returning just string representations."""
-    return [v for _, v in extract_normalized_variants_with_origins(text)]
+__all__ = [
+    "extract_normalized_variants",
+    "extract_normalized_variants_with_origins",
+    "check_tier1_fastpath",
+    "InputGuard",
+]
 
 
 def check_tier1_fastpath(query: str, max_tokens: int = 1024) -> InputGuardDecision:
@@ -313,6 +255,19 @@ class InputGuard:
             tier="tier2_deberta",
         )
 
+    def _tier2_error_decision(self, reason: str) -> InputGuardDecision:
+        if self.config.fail_closed:
+            return InputGuardDecision(
+                is_safe=False,
+                is_topical=True,
+                violation_type="classifier_unavailable",
+                fallback_message=INJECTION_VIOLATION_MESSAGE,
+                tier="tier2_fail_closed",
+                threat_rule="TIER2_CLASSIFIER_UNAVAILABLE",
+                matched_pattern=reason[:120],
+            )
+        return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+
     def _evaluate_tier2_sync(self, query: str) -> InputGuardDecision:
         """Synchronous Tier 2 evaluation."""
         if self.llm_client is not None and hasattr(self.llm_client, "classify_query"):
@@ -320,10 +275,11 @@ class InputGuard:
                 return self._parse_tier2_result(self.llm_client.classify_query(query))
             except Exception as exc:
                 logger.warning(
-                    "Tier 2 Guard: Exception in llm_client; failing open gracefully",
+                    "Tier 2 Guard: Exception in llm_client",
+                    fail_closed=self.config.fail_closed,
                     error=str(exc),
                 )
-                return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+                return self._tier2_error_decision(str(exc))
 
         try:
             import litellm
@@ -332,7 +288,7 @@ class InputGuard:
                 {"role": "system", "content": TIER2_SYSTEM_PROMPT},
                 {"role": "user", "content": f"Query: {query}"},
             ]
-            response = litellm.completion(
+            response: Any = litellm.completion(
                 model=self.config.model,
                 messages=messages,
                 temperature=0.0,
@@ -344,11 +300,11 @@ class InputGuard:
 
         except Exception as exc:
             logger.warning(
-                "Tier 2 Guard: Semantic classifier call failed or timed out; failing open gracefully",
+                "Tier 2 Guard: Semantic classifier call failed or timed out",
+                fail_closed=self.config.fail_closed,
                 error=str(exc),
             )
-            # Fail-open for transient network errors on Tier 2
-            return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+            return self._tier2_error_decision(str(exc))
 
     async def _evaluate_tier2_async(self, query: str) -> InputGuardDecision:
         """Asynchronous Tier 2 evaluation."""
@@ -358,10 +314,11 @@ class InputGuard:
                 return self._parse_tier2_result(res)
             except Exception as exc:
                 logger.warning(
-                    "Tier 2 Guard: Async exception in llm_client; failing open gracefully",
+                    "Tier 2 Guard: Async exception in llm_client",
+                    fail_closed=self.config.fail_closed,
                     error=str(exc),
                 )
-                return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+                return self._tier2_error_decision(str(exc))
 
         try:
             import litellm
@@ -370,7 +327,7 @@ class InputGuard:
                 {"role": "system", "content": TIER2_SYSTEM_PROMPT},
                 {"role": "user", "content": f"Query: {query}"},
             ]
-            response = await litellm.acompletion(
+            response: Any = await litellm.acompletion(
                 model=self.config.model,
                 messages=messages,
                 temperature=0.0,
@@ -382,10 +339,11 @@ class InputGuard:
 
         except Exception as exc:
             logger.warning(
-                "Tier 2 Guard: Semantic classifier async call failed or timed out; failing open gracefully",
+                "Tier 2 Guard: Semantic classifier async call failed or timed out",
+                fail_closed=self.config.fail_closed,
                 error=str(exc),
             )
-            return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+            return self._tier2_error_decision(str(exc))
 
     def _parse_tier2_result(self, result: Any) -> InputGuardDecision:
         if isinstance(result, InputGuardDecision):
@@ -402,7 +360,8 @@ class InputGuard:
                     fallback_message=INJECTION_VIOLATION_MESSAGE,
                     tier="tier2",
                     threat_rule="SEMANTIC_PROMPT_INJECTION",
-                    matched_pattern=reason or "Direct prompt injection attempt identified by semantic classifier",
+                    matched_pattern=reason
+                    or "Direct prompt injection attempt identified by semantic classifier",
                 )
             if self.config.strict_mode and not is_topical:
                 return InputGuardDecision(
@@ -438,7 +397,8 @@ class InputGuard:
                     fallback_message=INJECTION_VIOLATION_MESSAGE,
                     tier="tier2",
                     threat_rule="SEMANTIC_PROMPT_INJECTION",
-                    matched_pattern=reason or "Direct prompt injection attempt identified by semantic classifier",
+                    matched_pattern=reason
+                    or "Direct prompt injection attempt identified by semantic classifier",
                 )
 
             if self.config.strict_mode and not is_topical:
@@ -459,5 +419,9 @@ class InputGuard:
             )
 
         except Exception as exc:
-            logger.warning("Tier 2 Guard: JSON parsing failed; failing open", error=str(exc))
-            return InputGuardDecision(is_safe=True, is_topical=True, tier="tier2_fallback")
+            logger.warning(
+                "Tier 2 Guard: JSON parsing failed",
+                fail_closed=self.config.fail_closed,
+                error=str(exc),
+            )
+            return self._tier2_error_decision(f"JSON parse error: {exc}")

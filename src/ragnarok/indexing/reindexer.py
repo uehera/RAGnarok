@@ -145,3 +145,10 @@ class ReindexService:
             total_chunks=len(all_chunks),
         )
         return len(all_chunks)
+
+    def sync_after_delete(self) -> int:
+        """
+        Synchronizes BM25s and TurboVec indexes after document deletion in DuckDB.
+        Purges stale chunks so deleted documents cannot be retrieved.
+        """
+        return self.reindex_all()

@@ -151,9 +151,7 @@ class DenseIndex:
     ) -> None:
         self.config = config if config is not None else DenseRetrievalConfig()
         self.embedder = (
-            embedder
-            if embedder is not None
-            else FastEmbedEmbedder(model_name=self.config.model)
+            embedder if embedder is not None else FastEmbedEmbedder(model_name=self.config.model)
         )
         self.id_map = id_map if id_map is not None else VectorIdMap()
         self.index = index if index is not None else IdMapIndex(bit_width=4)

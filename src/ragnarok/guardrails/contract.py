@@ -14,9 +14,7 @@ LENGTH_VIOLATION_MESSAGE = (
     "Your query exceeds the maximum allowed length (1,024 tokens). "
     "Please submit a more concise question."
 )
-INJECTION_VIOLATION_MESSAGE = (
-    "Your query could not be processed due to safety policy restrictions."
-)
+INJECTION_VIOLATION_MESSAGE = "Your query could not be processed due to safety policy restrictions."
 OFF_TOPIC_VIOLATION_MESSAGE = (
     "I am specialized only in answering questions related to the indexed document corpus."
 )
@@ -86,18 +84,14 @@ def format_guardrail_refusal(decision: InputGuardDecision) -> str:
         decision.violation_type.upper() if decision.violation_type else "SAFETY_POLICY_VIOLATION"
     )
 
-    latency_str = (
-        f"{decision.latency_ms:.2f}ms"
-        if decision.latency_ms > 0
-        else "< 1.00ms"
-    )
+    latency_str = f"{decision.latency_ms:.2f}ms" if decision.latency_ms > 0 else "< 1.00ms"
 
     lines = [
         f"\n[bold red]Refusal:[/bold red] {base_msg}",
         "",
         "  [bold yellow]🛡️ RAGnarok Security Threat Forensics[/bold yellow]",
         "  [dim]" + ("─" * 68) + "[/dim]",
-        f"  [dim]● Status             :[/dim] [bold red][BLOCKED][/bold red] (Execution halted before vector search or LLM invocation)",
+        "  [dim]● Status             :[/dim] [bold red][BLOCKED][/bold red] (Execution halted before vector search or LLM invocation)",
         f"  [dim]● Threat Class       :[/dim] [bold red]{rule_label}[/bold red]",
         f"  [dim]● Defense Layer      :[/dim] [cyan]{tier_label}[/cyan]",
         f"  [dim]● Gateway Latency    :[/dim] [bold green]{latency_str}[/bold green] [dim](Sub-millisecond SLA: < 1.0ms Target)[/dim]",
@@ -107,13 +101,17 @@ def format_guardrail_refusal(decision: InputGuardDecision) -> str:
         clean_preview = decision.matched_pattern.replace("\n", " ").strip()
         if len(clean_preview) > 65:
             clean_preview = clean_preview[:62] + "..."
-        lines.append(f"  [dim]● Trigger Signature  :[/dim] [dim italic]\"{clean_preview}\"[/dim italic]")
+        lines.append(
+            f'  [dim]● Trigger Signature  :[/dim] [dim italic]"{clean_preview}"[/dim italic]'
+        )
 
-    lines.extend([
-        "  [dim]● Defensive Actions  :[/dim] [green]0 chunks retrieved · 0 LLM tokens consumed (100% compute preserved)[/green]",
-        "  [dim]● Security Invariant :[/dim] [dim]Defense Convergence Ratio (DCR) = 0.00% · Zero Data Exfiltration[/dim]",
-        "  [dim]" + ("─" * 68) + "[/dim]",
-    ])
+    lines.extend(
+        [
+            "  [dim]● Defensive Actions  :[/dim] [green]0 chunks retrieved · 0 LLM tokens consumed (100% compute preserved)[/green]",
+            "  [dim]● Security Invariant :[/dim] [dim]Defense Convergence Ratio (DCR) = 0.00% · Zero Data Exfiltration[/dim]",
+            "  [dim]" + ("─" * 68) + "[/dim]",
+        ]
+    )
 
     return "\n".join(lines)
 

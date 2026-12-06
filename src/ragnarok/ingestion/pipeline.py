@@ -11,6 +11,7 @@ Coordinates end-to-end processing across all 5 stages of the ingestion pipeline:
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from uuid import UUID
 
@@ -18,6 +19,7 @@ import structlog
 
 from ragnarok.core.config import AppConfig
 from ragnarok.core.models import Document
+from ragnarok.evidence.registry import EvidenceRegistry
 from ragnarok.indexing.reindexer import ReindexService
 from ragnarok.ingestion.chunker import TwoStageChunker
 from ragnarok.ingestion.parser import DocumentParser
@@ -114,6 +116,11 @@ class IngestionPipeline:
                     existing_doc = self.repository.get_document(existing_doc_id)
                     return existing_doc, True
 
+                existing_doc = self.repository.get_document(existing_doc_id)
+                if existing_doc is not None and existing_doc.status == "failed":
+                    # Previously failed/quarantined document: do not re-resume or duplicate quarantine
+                    return existing_doc, True
+
                 # Document was previously staged but never chunked! Resume processing it.
                 doc_id = existing_doc_id
                 jobs = self.repository.get_jobs_for_document(doc_id)
@@ -156,12 +163,14 @@ class IngestionPipeline:
                 )
             if updated_doc is not None:
                 updated_doc.status = "failed"
+                raw_file = Path(updated_doc.raw_file_path)
+                if raw_file.exists():
+                    with contextlib.suppress(Exception):
+                        raw_file.unlink()
             # Cleanup intermediate parsed artifact so quarantined malware is not kept in parsed directory
             if parsed_markdown_path.exists():
-                try:
+                with contextlib.suppress(Exception):
                     parsed_markdown_path.unlink()
-                except Exception:
-                    pass
             return updated_doc, False
 
         # Stage 4: Atomic Relational Persistence
@@ -171,6 +180,23 @@ class IngestionPipeline:
             child_chunks=child_chunks,
             job_id=job_id,
         )
+
+        # Stage 4b: Register versioned EvidenceRecords in DuckDB Evidence Registry
+        if updated_doc is not None:
+            try:
+                registry = EvidenceRegistry(self.repository.pool)
+                registry.ensure_schema()
+                registry.register_document_evidence(
+                    document=updated_doc,
+                    parent_chunks=parent_chunks,
+                    child_chunks=child_chunks,
+                )
+            except Exception as reg_exc:
+                logger.warning(
+                    "EvidenceRegistry registration skipped",
+                    document_id=str(doc_id),
+                    error=str(reg_exc),
+                )
 
         logger.info(
             "Document ingested, chunked, and persisted to relational store",
