@@ -46,16 +46,20 @@ class GenerationService:
         """Factory method constructing GenerationService from configuration."""
         if isinstance(config, AppConfig):
             gen_cfg = config.generation
+            guard_cfg = config.guardrails
         elif isinstance(config, GenerationConfig):
             gen_cfg = config
+            guard_cfg = None
         else:
             gen_cfg = GenerationConfig()
+            guard_cfg = None
 
         llm_client = client if client is not None else DefaultLiteLLMStreamingClient()
         generator = AnswerGenerator(
             config=gen_cfg,
             client=llm_client,
             console=console,
+            guardrails_config=guard_cfg,
         )
         return cls(generator=generator)
 

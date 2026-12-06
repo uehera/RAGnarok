@@ -24,7 +24,7 @@ except ImportError:
     nest_asyncio = None  # type: ignore[assignment]
 
 from ragnarok.context.contract import AssembledContextPayload
-from ragnarok.core.config import GenerationConfig
+from ragnarok.core.config import GenerationConfig, GuardrailsConfig
 from ragnarok.generation.citations import resolve_citations
 from ragnarok.generation.contract import (
     GenerationResponse,
@@ -55,10 +55,12 @@ class AnswerGenerator:
         config: GenerationConfig | None = None,
         client: StreamingLLMClientProtocol | None = None,
         console: Console | None = None,
+        guardrails_config: GuardrailsConfig | None = None,
     ) -> None:
         self.config = config if config is not None else GenerationConfig()
         self.client = client if client is not None else DefaultLiteLLMStreamingClient()
         self.console = console if console is not None else Console()
+        self.guardrails_config = guardrails_config
 
     def _build_model_list(self) -> list[str]:
         """Constructs the prioritized model list including fallback candidates."""
@@ -118,7 +120,7 @@ class AnswerGenerator:
 
         # Stream tokens with speculative windowing to prevent credentials leakage
         if render_live and self.console:
-            stream_sanitizer = SpeculativeStreamSanitizer(window_size=35)
+            stream_sanitizer = SpeculativeStreamSanitizer(window_size=64)
             display_text = Text()
             with Live(display_text, console=self.console, refresh_per_second=20) as live:
                 async for token in token_stream:
@@ -163,7 +165,11 @@ class AnswerGenerator:
             else str(context)
         )
         try:
-            guard_service = GuardrailsService.from_config()
+            guard_service = (
+                GuardrailsService(config=self.guardrails_config)
+                if self.guardrails_config is not None
+                else GuardrailsService.from_config()
+            )
             output_guard_decision = guard_service.validate_output(
                 text=raw_text,
                 context=context_str,

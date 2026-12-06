@@ -98,13 +98,17 @@ class GenerationResponse(BaseModel):
 
     @property
     def is_grounded(self) -> bool:
-        if self.output_guard_decision is not None and hasattr(self.output_guard_decision, "is_grounded"):
+        if self.output_guard_decision is not None and hasattr(
+            self.output_guard_decision, "is_grounded"
+        ):
             return bool(self.output_guard_decision.is_grounded)
         return True
 
     @property
     def secrets_redacted(self) -> list[str]:
-        if self.output_guard_decision is not None and hasattr(self.output_guard_decision, "secrets_detected"):
+        if self.output_guard_decision is not None and hasattr(
+            self.output_guard_decision, "secrets_detected"
+        ):
             return list(self.output_guard_decision.secrets_detected)
         return []
 

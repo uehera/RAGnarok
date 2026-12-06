@@ -124,7 +124,9 @@ def expand_parent_contexts(
         target_clean = target_doc.strip().lower()
         expanded_list.sort(
             key=lambda p: (
-                0 if (target_clean in p.filename.lower() or p.filename.lower() in target_clean) else 1,
+                0
+                if (target_clean in p.filename.lower() or p.filename.lower() in target_clean)
+                else 1,
                 p.best_child_rank,
                 p.parent_index,
             )

@@ -51,7 +51,7 @@ class DefaultLiteLLMStreamingClient:
         import litellm
 
         litellm.suppress_debug_info = True
-        litellm.set_verbose = False
+        litellm.set_verbose = False  # pyright: ignore[reportPrivateImportUsage]
 
         response = await litellm.acompletion(
             model=model,

@@ -106,11 +106,10 @@ def reciprocal_rank_fusion(
             if not merged[uid].document_id and candidate.document_id:
                 merged[uid].document_id = candidate.document_id
 
-    # 3. Sort candidates by descending RRF score
+    # 3. Sort candidates by descending RRF score with deterministic uid tie-breaker
     sorted_uids = sorted(
         merged.keys(),
-        key=lambda u: rrf_scores[u],
-        reverse=True,
+        key=lambda u: (-rrf_scores[u], str(u)),
     )
 
     # 4. Assign fusion_score, fusion_rank (1-based), and primary score_type

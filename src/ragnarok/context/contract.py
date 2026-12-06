@@ -117,3 +117,11 @@ class AssembledContextPayload(BaseModel):
         default=0,
         description="Number of candidate parent chunks dropped due to in-flight security screening",
     )
+    raes_telemetry: dict[str, Any] | None = Field(
+        default=None,
+        description="Decoupled RAES metrics: security_eligibility, independent_corroboration, evidence_utility",
+    )
+    gateway_bundle: Any | None = Field(
+        default=None,
+        description="Pre-verified GatewayEvidenceBundle produced by RaesPipeline when enabled",
+    )

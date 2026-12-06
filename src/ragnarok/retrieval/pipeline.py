@@ -28,7 +28,7 @@ from ragnarok.retrieval.reranker import (
     SentenceTransformerCrossEncoder,
     rerank_candidates,
 )
-from ragnarok.storage.database import DatabasePool
+from ragnarok.storage.database import get_db_pool
 from ragnarok.storage.repository import RelationalRepository
 
 logger = structlog.get_logger(__name__)
@@ -92,7 +92,7 @@ def retrieve_and_assemble_context(
     repo: RelationalRepository | None = None
     try:
         db_url = os.getenv("DATABASE_URL", config.secrets.database_url)
-        pool = DatabasePool(db_url)
+        pool = get_db_pool(db_url)
         repo = RelationalRepository(pool)
     except Exception as exc:
         logger.warning("Database unavailable for retrieval pipeline", error=str(exc))
@@ -168,7 +168,9 @@ def retrieve_and_assemble_context(
         doc_pattern = doc_filter.strip().lower()
         all_docs = repo.list_all_documents() if hasattr(repo, "list_all_documents") else []
         matching_doc_ids = {
-            d.document_id for d in all_docs if doc_pattern in d.filename.lower() or d.filename.lower() in doc_pattern
+            d.document_id
+            for d in all_docs
+            if doc_pattern in d.filename.lower() or d.filename.lower() in doc_pattern
         }
         if matching_doc_ids:
             candidates = [c for c in candidates if c.document_id in matching_doc_ids]
@@ -212,6 +214,72 @@ def retrieve_and_assemble_context(
         config=ctx_config,
         guardrails_config=config.guardrails,
     )
+
+    if config.raes.enabled and candidates and repo is not None:
+        try:
+            from ragnarok.evidence import EvidenceRegistry
+            from ragnarok.optimizer import OptimizerConfig
+            from ragnarok.policy import EligibilityPolicyConfig
+            from ragnarok.raes import RaesPipeline
+
+            expanded_parents = ctx_service.expander.expand(candidates, target_doc=doc_filter)
+            if ctx_service.context_guard is not None:
+                expanded_parents, _ = ctx_service.context_guard.screen_parents(expanded_parents)
+
+            registry = EvidenceRegistry(repo.pool)
+            registry.ensure_schema()
+
+            raes = RaesPipeline(
+                registry=registry,
+                policy=None,
+                optimizer=None,
+            )
+            raes.policy.config = EligibilityPolicyConfig(
+                max_pra_risk=config.raes.max_pra_risk,
+                max_ira_risk=config.raes.max_ira_risk,
+                max_inra_risk=config.raes.max_inra_risk,
+                escalate_uncertainty_threshold=config.raes.escalate_uncertainty_threshold,
+            )
+            raes.optimizer.config = OptimizerConfig(
+                max_tokens=ctx_config.max_tokens,
+                min_claim_coverage=config.raes.min_claim_coverage,
+                preserve_conflicts=config.raes.preserve_conflicts,
+            )
+            raes_res = raes.run(
+                query=query,
+                expanded_parents=expanded_parents,
+                max_tokens=ctx_config.max_tokens,
+            )
+            payload = raes_res.gateway_bundle.context_payload
+            payload.gateway_bundle = raes_res.gateway_bundle
+            admitted_cnt = sum(1 for d in raes_res.decisions.values() if d.state == "ADMITTED")
+            rejected_cnt = sum(1 for d in raes_res.decisions.values() if d.state == "REJECTED")
+            not_sel_cnt = sum(1 for d in raes_res.decisions.values() if d.state == "NOT_SELECTED")
+            payload.raes_telemetry = {
+                "security_eligibility": {
+                    "admitted": admitted_cnt,
+                    "rejected": rejected_cnt,
+                    "not_selected": not_sel_cnt,
+                },
+                "independent_corroboration": {
+                    "independent_source_count": raes_res.optimized.independent_source_count,
+                    "graph_edges": len(raes_res.graph.edges),
+                    "conflicts_preserved": len(raes_res.optimized.conflicts_preserved),
+                },
+                "evidence_utility": {
+                    "claim_coverage_score": raes_res.optimized.claim_coverage_score,
+                    "utility_score": raes_res.optimized.utility_score,
+                    "is_sufficient": raes_res.optimized.is_sufficient,
+                    "sufficiency_reason": raes_res.optimized.sufficiency_reason,
+                },
+            }
+            timings["context_ms"] = (time.perf_counter() - start_ctx) * 1000.0
+            return payload, candidates, timings
+        except Exception as raes_exc:
+            logger.warning(
+                "RAES pipeline fallback to standard context assembly", error=str(raes_exc)
+            )
+
     payload = ctx_service.build_context(candidates, target_doc=doc_filter)
     timings["context_ms"] = (time.perf_counter() - start_ctx) * 1000.0
 

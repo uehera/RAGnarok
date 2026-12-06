@@ -142,11 +142,13 @@ def rerank_candidates(
         for cand, score in zip(candidates_pool, scores_list, strict=True):
             cand.rerank_score = score
 
-        # Sort descending by rerank score
+        # Sort descending by rerank score with deterministic child_chunk_id tie-breaker
         sorted_candidates = sorted(
             candidates_pool,
-            key=lambda c: c.rerank_score if c.rerank_score is not None else float("-inf"),
-            reverse=True,
+            key=lambda c: (
+                -(c.rerank_score if c.rerank_score is not None else float("-inf")),
+                str(c.chunk_id),
+            ),
         )
 
         # Slice to final top-K and assign 1-based rerank_rank
