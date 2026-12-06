@@ -221,4 +221,3 @@ def test_pymupdf_parser_unsupported_format(isolated_paths: dict[str, Path]) -> N
 
     with pytest.raises(ValueError, match="Unsupported file format for parsing"):
         engine.parse_to_markdown(unsupported)
-

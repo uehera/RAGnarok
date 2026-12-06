@@ -16,6 +16,7 @@ from ragnarok.core.config import (
     DatabaseConfig,
     GenerationConfig,
     load_config,
+    resolve_repo_path,
 )
 
 
@@ -113,3 +114,20 @@ GROQ_API_KEY="gsk-test-groq-key-67890"
     assert config.secrets.openai_api_key.get_secret_value() == "sk-test-secret-key-12345"
     assert config.secrets.groq_api_key is not None
     assert config.secrets.groq_api_key.get_secret_value() == "gsk-test-groq-key-67890"
+
+
+def test_cwd_independent_config_and_api_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifies config and API resource paths resolve identically from outside the repo root."""
+    from ragnarok.api.routes import get_stats
+
+    expected_quarantine = resolve_repo_path("data/quarantine")
+    monkeypatch.chdir(tmp_path)
+
+    cfg = load_config()
+    assert cfg.embedding.model == cfg.dense_retrieval.model == "BAAI/bge-small-en-v1.5"
+    assert cfg.hybrid_retrieval.reranker.model == cfg.reranking.model == "ms-marco-MiniLM-L-12-v2"
+    assert resolve_repo_path(cfg.guardrails.quarantine_directory) == expected_quarantine
+    stats = get_stats()
+    assert stats["status"] == "online"

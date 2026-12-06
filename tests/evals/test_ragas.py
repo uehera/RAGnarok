@@ -10,7 +10,6 @@ Verifies:
 
 from __future__ import annotations
 
-import pytest
 from rich.console import Console
 
 from ragnarok.core.config import load_config

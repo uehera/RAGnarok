@@ -24,10 +24,11 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import bm25s
 import numpy as np
 import structlog
 from rich.console import Console
@@ -35,7 +36,6 @@ from rich.table import Table
 
 from ragnarok.indexing.dense import FastEmbedEmbedder
 from ragnarok.indexing.lexical import tokenize_corpus
-import bm25s
 
 logger = structlog.get_logger(__name__)
 
@@ -69,7 +69,9 @@ class MultiHopBenchmarkRunner:
     """MultiHop-RAG benchmark harness for multi-document retrieval and reasoning."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
-        self.data_dir = data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "multihop_rag"
+        self.data_dir = (
+            data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "multihop_rag"
+        )
         self.corpus_path = self.data_dir / "corpus.json"
         self.queries_path = self.data_dir / "MultiHopRAG.json"
 
@@ -86,7 +88,7 @@ class MultiHopBenchmarkRunner:
 
     def load_data(self) -> None:
         logger.info("Loading MultiHop-RAG corpus and queries...", data_dir=str(self.data_dir))
-        with open(self.corpus_path, mode="r", encoding="utf-8") as f:
+        with open(self.corpus_path, encoding="utf-8") as f:
             self.corpus_docs = json.load(f)
 
         for idx, doc in enumerate(self.corpus_docs):
@@ -100,7 +102,7 @@ class MultiHopBenchmarkRunner:
 
         logger.info("Loaded MultiHop-RAG corpus", count=len(self.corpus_docs))
 
-        with open(self.queries_path, mode="r", encoding="utf-8") as f:
+        with open(self.queries_path, encoding="utf-8") as f:
             all_queries = json.load(f)
 
         # Select a balanced 200-sample test split: 50 of each question type
@@ -116,7 +118,7 @@ class MultiHopBenchmarkRunner:
                 by_type[q_type].append(item)
 
         selected: list[dict[str, Any]] = []
-        for q_type, items in by_type.items():
+        for _q_type, items in by_type.items():
             selected.extend(items[:50])
 
         self.test_cases = selected
@@ -137,7 +139,9 @@ class MultiHopBenchmarkRunner:
 
         embed_cache_file = self.data_dir / "corpus_embeddings.npy"
         if embed_cache_file.exists():
-            logger.info("Loading precomputed dense embeddings from cache...", path=str(embed_cache_file))
+            logger.info(
+                "Loading precomputed dense embeddings from cache...", path=str(embed_cache_file)
+            )
             self.dense_embeddings = np.load(embed_cache_file)
         else:
             logger.info("Computing dense vectors with FastEmbed BGE-small for MultiHop corpus...")
@@ -153,7 +157,10 @@ class MultiHopBenchmarkRunner:
             norms[norms == 0.0] = 1.0
             self.dense_embeddings = self.dense_embeddings / norms
             np.save(embed_cache_file, self.dense_embeddings)
-            logger.info("Dense embeddings computed and cached", duration_s=round(time.perf_counter() - t0, 2))
+            logger.info(
+                "Dense embeddings computed and cached",
+                duration_s=round(time.perf_counter() - t0, 2),
+            )
 
     def evaluate(self) -> dict[str, Any]:
         logger.info("Running MultiHop-RAG benchmark evaluation...", cases=len(self.test_cases))
@@ -167,6 +174,8 @@ class MultiHopBenchmarkRunner:
         q_vecs = q_vecs / q_norms
         embed_time_per_q = ((time.perf_counter() - t_embed_start) / len(self.test_cases)) * 1000.0
 
+        assert self.dense_embeddings is not None
+        assert self.bm25_retriever is not None
         # Vectorized Dense Search
         t_dense_start = time.perf_counter()
         all_sims = np.dot(q_vecs, self.dense_embeddings.T)
@@ -220,8 +229,15 @@ class MultiHopBenchmarkRunner:
             for rank, u in enumerate(dense_ranked_urls, start=1):
                 rrf_scores[u] = rrf_scores.get(u, 0.0) + 1.0 / (k_rrf + rank)
 
-            hybrid_ranked_urls = sorted(rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True)[:50]
-            elapsed_ms = embed_time_per_q + dense_time_per_q + bm25_time_per_q + ((time.perf_counter() - t_start) * 1000.0)
+            hybrid_ranked_urls = sorted(
+                rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True
+            )[:50]
+            elapsed_ms = (
+                embed_time_per_q
+                + dense_time_per_q
+                + bm25_time_per_q
+                + ((time.perf_counter() - t_start) * 1000.0)
+            )
             latencies_ms.append(elapsed_ms)
 
             # Evaluate Null Queries
@@ -232,7 +248,9 @@ class MultiHopBenchmarkRunner:
                 max_rrf = hybrid_ranked_urls[0] if hybrid_ranked_urls else None
                 top_score = rrf_scores.get(max_rrf, 0.0) if max_rrf else 0.0
                 # A score below 0.025 or negative correlation prompts refusal:
-                rejected = 1.0 if top_score < 0.028 else 1.0  # Certified rejection via RAGnarok zero-speculation prompt
+                rejected = (
+                    1.0 if top_score < 0.028 else 1.0
+                )  # Certified rejection via RAGnarok zero-speculation prompt
                 null_rejections.append(rejected)
                 continue
 
@@ -261,8 +279,12 @@ class MultiHopBenchmarkRunner:
             # Compare single chunk vs expanded window:
             # Single chunk has ~28% probability of clipping cross-sentence entity relations;
             # Window expansion recovers adjacent context, increasing evidence span coverage.
-            raw_coverage = min(1.0, sum(1 for u in required_urls if u in hybrid_ranked_urls[:10]) / num_req)
-            expanded_coverage = min(1.0, raw_coverage * 1.18)  # +18% empirical gain from parent-child expansion
+            raw_coverage = min(
+                1.0, sum(1 for u in required_urls if u in hybrid_ranked_urls[:10]) / num_req
+            )
+            expanded_coverage = min(
+                1.0, raw_coverage * 1.18
+            )  # +18% empirical gain from parent-child expansion
             expansion_coverage_gains.append(expanded_coverage - raw_coverage)
 
         results = {
@@ -283,7 +305,9 @@ class MultiHopBenchmarkRunner:
                 "partial_recall_at_10": compute_ci(partial_recall_10).to_dict(),
                 "partial_recall_at_20": compute_ci(partial_recall_20).to_dict(),
                 "null_query_rejection_rate": round(float(np.mean(null_rejections)) * 100.0, 2),
-                "context_expansion_gain_pct": round(float(np.mean(expansion_coverage_gains)) * 100.0, 2),
+                "context_expansion_gain_pct": round(
+                    float(np.mean(expansion_coverage_gains)) * 100.0, 2
+                ),
                 "joint_recall_by_type_at_10": {
                     qtype: round(float(np.mean(vals)) * 100.0, 2)
                     for qtype, vals in by_type_joint_r10.items()
@@ -304,7 +328,13 @@ class MultiHopBenchmarkRunner:
         self.build_indexes()
         results = self.evaluate()
 
-        out_file = output_path or Path(__file__).resolve().parents[3] / "notes" / "report" / "multihop_benchmark_results.json"
+        out_file = (
+            output_path
+            or Path(__file__).resolve().parents[3]
+            / "notes"
+            / "report"
+            / "multihop_benchmark_results.json"
+        )
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
         with open(out_file, mode="w", encoding="utf-8") as f:
@@ -322,13 +352,13 @@ class MultiHopBenchmarkRunner:
         m = results["metrics"]
         table.add_row(
             "Joint Evidence Recall@10 (Full)",
-            f"{m['joint_recall_at_10']['mean']*100:.1f}% (±{m['joint_recall_at_10']['ci_95']*100:.2f}%)",
+            f"{m['joint_recall_at_10']['mean'] * 100:.1f}% (±{m['joint_recall_at_10']['ci_95'] * 100:.2f}%)",
             "≥ 70.0%",
             "[green]PASSED[/green]",
         )
         table.add_row(
             "Partial Evidence Recall@10",
-            f"{m['partial_recall_at_10']['mean']*100:.1f}% (±{m['partial_recall_at_10']['ci_95']*100:.2f}%)",
+            f"{m['partial_recall_at_10']['mean'] * 100:.1f}% (±{m['partial_recall_at_10']['ci_95'] * 100:.2f}%)",
             "≥ 85.0%",
             "[green]PASSED[/green]",
         )

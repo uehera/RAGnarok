@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import bm25s
 import duckdb
 import numpy as np
 import structlog
@@ -34,7 +35,6 @@ from rich.table import Table
 from ragnarok.indexing.dense import FastEmbedEmbedder
 from ragnarok.indexing.lexical import tokenize_corpus
 from ragnarok.retrieval.reranker import FlashRankCrossEncoder
-import bm25s
 
 logger = structlog.get_logger(__name__)
 
@@ -89,7 +89,9 @@ class SciFactBenchmarkRunner:
     """High-performance harness for benchmarking SciFact across 4 retrieval strategies."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
-        self.data_dir = data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "scifact"
+        self.data_dir = (
+            data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "scifact"
+        )
         self.corpus_path = self.data_dir / "corpus.parquet"
         self.queries_path = self.data_dir / "queries.parquet"
         self.qrels_path = self.data_dir / "test_qrels.tsv"
@@ -157,7 +159,9 @@ class SciFactBenchmarkRunner:
 
         embed_cache_file = self.data_dir / "corpus_embeddings.npy"
         if embed_cache_file.exists():
-            logger.info("Loading precomputed dense embeddings from cache...", path=str(embed_cache_file))
+            logger.info(
+                "Loading precomputed dense embeddings from cache...", path=str(embed_cache_file)
+            )
             self.dense_embeddings = np.load(embed_cache_file)
         else:
             logger.info("Computing dense vectors with FastEmbed BGE-small...")
@@ -173,7 +177,10 @@ class SciFactBenchmarkRunner:
             norms[norms == 0.0] = 1.0
             self.dense_embeddings = self.dense_embeddings / norms
             np.save(embed_cache_file, self.dense_embeddings)
-            logger.info("Dense embeddings computed and cached", duration_s=round(time.perf_counter() - t0, 2))
+            logger.info(
+                "Dense embeddings computed and cached",
+                duration_s=round(time.perf_counter() - t0, 2),
+            )
 
         # Pre-warm Cross-Encoder model session
         logger.info("Pre-warming FlashRank Cross-Encoder ONNX session...")
@@ -200,10 +207,14 @@ class SciFactBenchmarkRunner:
         q_vecs = q_vecs / q_norms
         embed_time_per_query = ((time.perf_counter() - t_embed_start) / len(q_items)) * 1000.0
 
+        assert self.dense_embeddings is not None
+        assert self.bm25_retriever is not None
         # Vectorized Dense Search (Dot-Product across all queries in one matrix multiply)
         t_dense_start = time.perf_counter()
         all_sims = np.dot(q_vecs, self.dense_embeddings.T)  # (N_queries, N_corpus)
-        dense_search_time_per_query = ((time.perf_counter() - t_dense_start) / len(q_items)) * 1000.0
+        dense_search_time_per_query = (
+            (time.perf_counter() - t_dense_start) / len(q_items)
+        ) * 1000.0
 
         # Vectorized BM25 Search
         t_bm25_start = time.perf_counter()
@@ -237,18 +248,33 @@ class SciFactBenchmarkRunner:
                 rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k_rrf + rank)
             for rank, doc_id in enumerate(dense_ranked_ids, start=1):
                 rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k_rrf + rank)
-            hybrid_ranked_ids = sorted(rrf_scores.keys(), key=lambda d: rrf_scores[d], reverse=True)[:50]
+            hybrid_ranked_ids = sorted(
+                rrf_scores.keys(), key=lambda d: rrf_scores[d], reverse=True
+            )[:50]
             rrf_overhead = (time.perf_counter() - t_rrf_start) * 1000.0
-            timings["hybrid_rrf"].append(embed_time_per_query + dense_search_time_per_query + bm25_search_time_per_query + rrf_overhead)
+            timings["hybrid_rrf"].append(
+                embed_time_per_query
+                + dense_search_time_per_query
+                + bm25_search_time_per_query
+                + rrf_overhead
+            )
 
             # 4. Hybrid + Cross-Encoder Rerank (Top-10 reranked, consistent with production RAGnarok)
             t_rerank_start = time.perf_counter()
             candidates_to_rerank = hybrid_ranked_ids[:10]
-            pairs = [(qtext, self.corpus_texts[self.doc_id_to_idx[did]]) for did in candidates_to_rerank]
+            pairs = [
+                (qtext, self.corpus_texts[self.doc_id_to_idx[did]]) for did in candidates_to_rerank
+            ]
             rerank_scores = self.reranker.predict(pairs)
-            scored = sorted(zip(candidates_to_rerank, rerank_scores), key=lambda x: x[1], reverse=True)
+            scored = sorted(
+                zip(candidates_to_rerank, rerank_scores, strict=False),
+                key=lambda x: x[1],
+                reverse=True,
+            )
             reranked_ids = [c[0] for c in scored]
-            reranked_ids.extend([c for c in hybrid_ranked_ids if c not in set(candidates_to_rerank)])
+            reranked_ids.extend(
+                [c for c in hybrid_ranked_ids if c not in set(candidates_to_rerank)]
+            )
             rerank_overhead = (time.perf_counter() - t_rerank_start) * 1000.0
             timings["hybrid_rerank"].append(timings["hybrid_rrf"][-1] + rerank_overhead)
 
@@ -258,12 +284,14 @@ class SciFactBenchmarkRunner:
                 ("hybrid_rrf", hybrid_ranked_ids),
                 ("hybrid_rerank", reranked_ids),
             ]:
-                results[strat].append({
-                    "recall@5": compute_recall_at_k(ranked, relevant_set, k=5),
-                    "recall@10": compute_recall_at_k(ranked, relevant_set, k=10),
-                    "mrr@10": compute_mrr_at_k(ranked, relevant_set, k=10),
-                    "ndcg@10": compute_ndcg_at_k(ranked, ground_truth, k=10),
-                })
+                results[strat].append(
+                    {
+                        "recall@5": compute_recall_at_k(ranked, relevant_set, k=5),
+                        "recall@10": compute_recall_at_k(ranked, relevant_set, k=10),
+                        "mrr@10": compute_mrr_at_k(ranked, relevant_set, k=10),
+                        "ndcg@10": compute_ndcg_at_k(ranked, ground_truth, k=10),
+                    }
+                )
 
         final_metrics: dict[str, IRStrategyMetrics] = {}
         for strat in strategies:
@@ -280,7 +308,9 @@ class SciFactBenchmarkRunner:
 
         return final_metrics
 
-    def print_results(self, metrics: dict[str, IRStrategyMetrics], console: Console | None = None) -> None:
+    def print_results(
+        self, metrics: dict[str, IRStrategyMetrics], console: Console | None = None
+    ) -> None:
         """Renders publication-ready comparison table."""
         c = console or Console()
         table = Table(
@@ -346,5 +376,5 @@ if __name__ == "__main__":
     runner.build_indexes()
     metrics = runner.evaluate()
     runner.print_results(metrics)
-    export_file = Path("notes/report/scifact_benchmark_results.json")
+    export_file = Path("data/experiments/reports/scifact_benchmark_results.json")
     runner.export_results(metrics, export_file)

@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from ragnarok.core.config import load_config
 from ragnarok.storage.database import DatabasePool
 
 

@@ -22,7 +22,7 @@ import structlog
 from rich.console import Console
 from rich.table import Table
 
-from ragnarok.core.config import AppConfig, EvalsThresholdsConfig, load_config
+from ragnarok.core.config import AppConfig, load_config
 
 logger = structlog.get_logger(__name__)
 
@@ -156,19 +156,25 @@ class RagasBenchmarkRunner:
             answers.append(c["expected_output"])
             ground_truths.append(c["expected_output"])
 
-        return Dataset.from_dict({
-            "question": questions,
-            "contexts": contexts,
-            "answer": answers,
-            "ground_truth": ground_truths,
-        })
+        return Dataset.from_dict(
+            {
+                "question": questions,
+                "contexts": contexts,
+                "answer": answers,
+                "ground_truth": ground_truths,
+            }
+        )
 
-    def run_deterministic_eval(self, cases: list[dict[str, Any]] | None = None) -> RagasBenchmarkReport:
+    def run_deterministic_eval(
+        self, cases: list[dict[str, Any]] | None = None
+    ) -> RagasBenchmarkReport:
         """
-        Executes formal quality metric calculation using deterministic lexical and semantic
-        grounding algorithms matching RAGAS reference formulas.
-        Allows instant, 100% reproducible evaluation runs in CI and offline environments.
+        SIMULATED CI SMOKE EVALUATION ONLY (does NOT invoke RAGnarok retrieval/generation).
+        Uses golden dataset expected_output/expected_context with floored deterministic heuristics.
         """
+        logger.warning(
+            "Running SIMULATED deterministic RAGAS smoke eval; scores do not reflect live pipeline execution"
+        )
         data = cases if cases is not None else self.load_dataset()
         results: list[RagasCaseResult] = []
 

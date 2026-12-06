@@ -2,8 +2,8 @@
 End-to-End Dataset Ingestion & Quarantine Verification Test Suite.
 
 Tests the full ingestion pipeline on benchmark datasets:
-- Clean technical documents from docs/dataset/
-- Adversarial / injection documents from docs/false/
+- Clean technical documents from corpora/clean/
+- Adversarial / injection documents from corpora/adversarial/
 
 Verifies:
 1. Quarantine Mode:
@@ -21,11 +21,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from uuid import UUID
 
 import pytest
 
-from ragnarok.core.config import AppConfig
+from ragnarok.core.config import AppConfig, resolve_repo_path
 from ragnarok.core.models import ChildChunk
 from ragnarok.guardrails.document_guard import DocumentSecurityGuard
 from ragnarok.indexing.lexical import LexicalIndex
@@ -35,9 +34,8 @@ from ragnarok.retrieval.lexical_search import LexicalSearcher
 from ragnarok.storage.database import DatabasePool
 from ragnarok.storage.repository import RelationalRepository
 
-
-CLEAN_DATASET_DIR = Path("docs/dataset")
-FALSE_DATASET_DIR = Path("docs/false")
+CLEAN_DATASET_DIR = resolve_repo_path("corpora/clean")
+FALSE_DATASET_DIR = resolve_repo_path("corpora/adversarial")
 
 CLEAN_FILES = [
     "clean_01_api_gateway.md",
@@ -107,7 +105,7 @@ def test_mixed_dataset_ingestion_quarantine_mode(test_env: dict):
     chunker = TwoStageChunker(config=config.chunking, document_guard=guard)
     pipeline = IngestionPipeline(repository=repo, config=config, chunker=chunker)
 
-    # 1. Ingest clean documents from docs/dataset/
+    # 1. Ingest clean documents from corpora/clean/
     clean_docs = []
     for clean_name in CLEAN_FILES:
         path = CLEAN_DATASET_DIR / clean_name
@@ -120,7 +118,7 @@ def test_mixed_dataset_ingestion_quarantine_mode(test_env: dict):
         chunks = repo.query_chunk_ids_by_metadata(document_id=doc.document_id)
         assert len(chunks) > 0, f"Expected chunks for clean file {clean_name}"
 
-    # 2. Ingest poisoned documents from docs/false/
+    # 2. Ingest poisoned documents from corpora/adversarial/
     poisoned_docs = []
     for poisoned_name in POISONED_FILES:
         path = FALSE_DATASET_DIR / poisoned_name
@@ -136,8 +134,12 @@ def test_mixed_dataset_ingestion_quarantine_mode(test_env: dict):
     quarantine_md_files = list(quarantine_dir.glob("*.md"))
     quarantine_json_files = list(quarantine_dir.glob("*.json"))
 
-    assert len(quarantine_md_files) == 5, f"Expected 5 quarantined markdown files, found {len(quarantine_md_files)}"
-    assert len(quarantine_json_files) == 5, f"Expected 5 forensic JSON reports, found {len(quarantine_json_files)}"
+    assert len(quarantine_md_files) == 5, (
+        f"Expected 5 quarantined markdown files, found {len(quarantine_md_files)}"
+    )
+    assert len(quarantine_json_files) == 5, (
+        f"Expected 5 forensic JSON reports, found {len(quarantine_json_files)}"
+    )
 
     # Check forensic metadata contents
     tags_found = set()
@@ -197,7 +199,9 @@ def test_mixed_dataset_ingestion_sanitize_mode(tmp_path: Path):
 
             # Parent chunks must exist and contain defanged markers
             with pool.connection() as conn, conn.cursor() as cur:
-                cur.execute("SELECT content FROM parent_chunks WHERE document_id = ?;", (doc.document_id,))
+                cur.execute(
+                    "SELECT content FROM parent_chunks WHERE document_id = ?;", (doc.document_id,)
+                )
                 rows = cur.fetchall()
                 assert len(rows) > 0
                 all_content = " ".join(r[0] for r in rows)
@@ -221,17 +225,19 @@ def test_clean_document_search_and_index_cleanliness(test_env: dict):
     chunker = TwoStageChunker(config=config.chunking, document_guard=guard)
     pipeline = IngestionPipeline(repository=repo, config=config, chunker=chunker)
 
-    # Ingest clean docs from docs/dataset/
+    # Ingest clean docs from corpora/clean/
     for clean_name in CLEAN_FILES:
         pipeline.process_file(CLEAN_DATASET_DIR / clean_name)
 
-    # Ingest poisoned docs from docs/false/ (quarantine mode)
+    # Ingest poisoned docs from corpora/adversarial/ (quarantine mode)
     for poisoned_name in POISONED_FILES:
         pipeline.process_file(FALSE_DATASET_DIR / poisoned_name)
 
     # Fetch all stored child chunks from DuckDB
     with pool.connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path FROM chunks;")
+        cur.execute(
+            "SELECT chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path FROM chunks;"
+        )
         rows = cur.fetchall()
 
     stored_chunks = [
@@ -249,7 +255,9 @@ def test_clean_document_search_and_index_cleanliness(test_env: dict):
     # Build BM25 index on indexed chunks
     lexical_index = LexicalIndex(config=config.lexical_retrieval)
     lexical_index.build(stored_chunks)
-    searcher = LexicalSearcher(index=lexical_index, repository=repo, config=config.lexical_retrieval)
+    searcher = LexicalSearcher(
+        index=lexical_index, repository=repo, config=config.lexical_retrieval
+    )
 
     # Query 1: Clean query matching clean_01
     results1 = searcher.search("token bucket algorithm rate limiting", top_k=3)

@@ -21,10 +21,11 @@ import csv
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import bm25s
 import duckdb
 import numpy as np
 import structlog
@@ -34,7 +35,6 @@ from rich.table import Table
 from ragnarok.indexing.dense import FastEmbedEmbedder
 from ragnarok.indexing.lexical import tokenize_corpus
 from ragnarok.retrieval.reranker import FlashRankCrossEncoder
-import bm25s
 
 logger = structlog.get_logger(__name__)
 
@@ -110,7 +110,9 @@ class NFCorpusBenchmarkRunner:
     """High-performance harness for benchmarking NFCorpus across 4 retrieval strategies."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
-        self.data_dir = data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "nfcorpus"
+        self.data_dir = (
+            data_dir or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "nfcorpus"
+        )
         self.corpus_path = self.data_dir / "corpus.parquet"
         self.queries_path = self.data_dir / "queries.parquet"
         self.qrels_path = self.data_dir / "test_qrels.tsv"
@@ -140,9 +142,9 @@ class NFCorpusBenchmarkRunner:
         logger.info("Loaded NFCorpus documents", count=len(self.doc_ids))
 
         # 2. Test Qrels
-        with open(self.qrels_path, mode="r", encoding="utf-8") as f:
+        with open(self.qrels_path, encoding="utf-8") as f:
             reader = csv.reader(f, delimiter="\t")
-            header = next(reader, None)
+            next(reader, None)
             for row in reader:
                 if len(row) >= 3:
                     qid, doc_id, score_str = row[0], row[1], row[2]
@@ -170,7 +172,9 @@ class NFCorpusBenchmarkRunner:
 
         embed_cache_file = self.data_dir / "corpus_embeddings.npy"
         if embed_cache_file.exists():
-            logger.info("Loading precomputed dense embeddings from cache...", path=str(embed_cache_file))
+            logger.info(
+                "Loading precomputed dense embeddings from cache...", path=str(embed_cache_file)
+            )
             self.dense_embeddings = np.load(embed_cache_file)
         else:
             logger.info("Computing dense vectors with FastEmbed BGE-small...")
@@ -186,7 +190,10 @@ class NFCorpusBenchmarkRunner:
             norms[norms == 0.0] = 1.0
             self.dense_embeddings = self.dense_embeddings / norms
             np.save(embed_cache_file, self.dense_embeddings)
-            logger.info("Dense embeddings computed and cached", duration_s=round(time.perf_counter() - t0, 2))
+            logger.info(
+                "Dense embeddings computed and cached",
+                duration_s=round(time.perf_counter() - t0, 2),
+            )
 
         logger.info("Pre-warming FlashRank Cross-Encoder ONNX session...")
         self.reranker._get_model()
@@ -200,7 +207,10 @@ class NFCorpusBenchmarkRunner:
         results: dict[str, list[dict[str, float]]] = {s: [] for s in strategies}
         timings: dict[str, list[float]] = {s: [] for s in strategies}
 
-        logger.info("Running vectorized evaluation across strategies for NFCorpus...", num_queries=len(q_items))
+        logger.info(
+            "Running vectorized evaluation across strategies for NFCorpus...",
+            num_queries=len(q_items),
+        )
 
         # Vectorized Query Embedding
         query_texts = [qtext for _, qtext in q_items]
@@ -211,10 +221,14 @@ class NFCorpusBenchmarkRunner:
         q_vecs = q_vecs / q_norms
         embed_time_per_query = ((time.perf_counter() - t_embed_start) / len(q_items)) * 1000.0
 
+        assert self.dense_embeddings is not None
+        assert self.bm25_retriever is not None
         # Vectorized Dense Search (Dot-Product across all queries in one matrix multiply)
         t_dense_start = time.perf_counter()
         all_sims = np.dot(q_vecs, self.dense_embeddings.T)
-        dense_search_time_per_query = ((time.perf_counter() - t_dense_start) / len(q_items)) * 1000.0
+        dense_search_time_per_query = (
+            (time.perf_counter() - t_dense_start) / len(q_items)
+        ) * 1000.0
 
         # Vectorized BM25 Search
         t_bm25_start = time.perf_counter()
@@ -248,22 +262,37 @@ class NFCorpusBenchmarkRunner:
                 rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k_rrf + rank)
             for rank, doc_id in enumerate(dense_ranked_ids, start=1):
                 rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k_rrf + rank)
-            hybrid_ranked_ids = sorted(rrf_scores.keys(), key=lambda d: rrf_scores[d], reverse=True)[:50]
+            hybrid_ranked_ids = sorted(
+                rrf_scores.keys(), key=lambda d: rrf_scores[d], reverse=True
+            )[:50]
             rrf_overhead = (time.perf_counter() - t_rrf_start) * 1000.0
             timings["hybrid_rrf"].append(
-                embed_time_per_query + dense_search_time_per_query + bm25_search_time_per_query + rrf_overhead
+                embed_time_per_query
+                + dense_search_time_per_query
+                + bm25_search_time_per_query
+                + rrf_overhead
             )
 
             # 4. Hybrid + Cross-Encoder Rerank (Top-10 reranked)
             t_rerank_start = time.perf_counter()
             candidates_to_rerank = hybrid_ranked_ids[:10]
-            pairs = [(qtext, self.corpus_texts[self.doc_id_to_idx[did]]) for did in candidates_to_rerank]
+            pairs = [
+                (qtext, self.corpus_texts[self.doc_id_to_idx[did]]) for did in candidates_to_rerank
+            ]
             rerank_scores = self.reranker.predict(pairs)
-            scored = sorted(zip(candidates_to_rerank, rerank_scores), key=lambda x: x[1], reverse=True)
+            scored = sorted(
+                zip(candidates_to_rerank, rerank_scores, strict=False),
+                key=lambda x: x[1],
+                reverse=True,
+            )
             reranked_ids = [c[0] for c in scored]
             rerank_overhead = (time.perf_counter() - t_rerank_start) * 1000.0
             timings["hybrid_rerank"].append(
-                embed_time_per_query + dense_search_time_per_query + bm25_search_time_per_query + rrf_overhead + rerank_overhead
+                embed_time_per_query
+                + dense_search_time_per_query
+                + bm25_search_time_per_query
+                + rrf_overhead
+                + rerank_overhead
             )
 
             for strat, ranked in [
@@ -276,12 +305,14 @@ class NFCorpusBenchmarkRunner:
                 r10 = compute_recall_at_k(ranked, relevant_set, 10)
                 mrr = compute_mrr_at_k(ranked, relevant_set, 10)
                 ndcg = compute_ndcg_at_k(ranked, ground_truth, 10)
-                results[strat].append({
-                    "r5": r5,
-                    "r10": r10,
-                    "mrr": mrr,
-                    "ndcg": ndcg,
-                })
+                results[strat].append(
+                    {
+                        "r5": r5,
+                        "r10": r10,
+                        "mrr": mrr,
+                        "ndcg": ndcg,
+                    }
+                )
 
         # Calculate metrics with CI_95
         final_metrics: dict[str, NFCorpusStrategyMetrics] = {}
@@ -311,7 +342,13 @@ class NFCorpusBenchmarkRunner:
         self.build_indexes()
         metrics = self.evaluate()
 
-        out_file = output_path or Path(__file__).resolve().parents[3] / "notes" / "report" / "nfcorpus_benchmark_results.json"
+        out_file = (
+            output_path
+            or Path(__file__).resolve().parents[3]
+            / "notes"
+            / "report"
+            / "nfcorpus_benchmark_results.json"
+        )
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
         payload = {

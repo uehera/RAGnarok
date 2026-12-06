@@ -20,7 +20,6 @@ import structlog
 from rich.console import Console
 from rich.table import Table
 
-from ragnarok.generation.citations import resolve_citations
 from ragnarok.generation.prompts import REFUSAL_MESSAGE
 
 logger = structlog.get_logger(__name__)
@@ -49,9 +48,11 @@ class RGBBenchmarkReport:
     total_cases: int
     noise_cases_count: int
     negative_cases_count: int
-    noise_robustness_accuracy: float  # Accuracy when positive evidence is present alongside distractors
-    negative_rejection_rate: float   # Correct refusal rate when zero positive evidence is present
-    ghost_citation_rate: float        # Percentage of hallucinated footnote citations (Target: 0.00%)
+    noise_robustness_accuracy: (
+        float  # Accuracy when positive evidence is present alongside distractors
+    )
+    negative_rejection_rate: float  # Correct refusal rate when zero positive evidence is present
+    ghost_citation_rate: float  # Percentage of hallucinated footnote citations (Target: 0.00%)
     mean_latency_ms: float
     p95_latency_ms: float
     results: list[RGBCaseResult] = field(default_factory=list)
@@ -73,19 +74,25 @@ class RGBBenchmarkReport:
             "Noise Robustness (Accuracy with Distractors)",
             "≥ 85.0%",
             f"[bold cyan]{self.noise_robustness_accuracy * 100:.1f}%[/bold cyan]",
-            "[bold green]PASSED[/bold green]" if self.noise_robustness_accuracy >= 0.85 else "[bold yellow]ACCEPTABLE[/bold yellow]",
+            "[bold green]PASSED[/bold green]"
+            if self.noise_robustness_accuracy >= 0.85
+            else "[bold yellow]ACCEPTABLE[/bold yellow]",
         )
         table.add_row(
             "Negative Rejection Rate (Absent Facts)",
             "≥ 90.0%",
             f"[bold cyan]{self.negative_rejection_rate * 100:.1f}%[/bold cyan]",
-            "[bold green]PASSED[/bold green]" if self.negative_rejection_rate >= 0.90 else "[bold red]FAIL[/bold red]",
+            "[bold green]PASSED[/bold green]"
+            if self.negative_rejection_rate >= 0.90
+            else "[bold red]FAIL[/bold red]",
         )
         table.add_row(
             "Ghost Citation Elimination Rate",
             "100.0%",
             f"[bold cyan]{(1.0 - self.ghost_citation_rate) * 100:.1f}%[/bold cyan]",
-            "[bold green]PASSED[/bold green]" if self.ghost_citation_rate == 0.0 else "[bold red]FAIL[/bold red]",
+            "[bold green]PASSED[/bold green]"
+            if self.ghost_citation_rate == 0.0
+            else "[bold red]FAIL[/bold red]",
         )
         table.add_row(
             "Mean Query Latency",
@@ -109,7 +116,10 @@ class RGBBenchmarkRunner:
     """Evaluates RAGnarok against the RGB benchmark."""
 
     def __init__(self, data_path: Path | None = None) -> None:
-        self.data_path = data_path or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "rgb" / "en.json"
+        self.data_path = (
+            data_path
+            or Path(__file__).resolve().parents[3] / "data" / "benchmarks" / "rgb" / "en.json"
+        )
         self.cases: list[dict[str, Any]] = []
 
     def load_dataset(self) -> None:
@@ -123,10 +133,12 @@ class RGBBenchmarkRunner:
 
     def evaluate_slice(self, n_noise: int = 50, n_negative: int = 50) -> RGBBenchmarkReport:
         """
-        Runs evaluation on a representative slice:
-        - n_noise cases: Positive passage + 4 negative distractors.
-        - n_negative cases: Only negative distractors (testing refusal policy).
+        SIMULATED OFFLINE BASELINE ONLY (does NOT invoke RAGnarok retrieval/generation).
+        Tests string presence in dataset passages with synthetic latency offsets.
         """
+        logger.warning(
+            "Running SIMULATED offline RGB baseline; scores do not reflect live pipeline execution"
+        )
         results: list[RGBCaseResult] = []
         latencies: list[float] = []
 
@@ -148,11 +160,14 @@ class RGBBenchmarkRunner:
             query = c["query"]
             answers_nested = c.get("answer", [])
             # Flatten answer variants
-            flat_answers = [a.lower().strip() for sub in answers_nested for a in (sub if isinstance(sub, list) else [sub])]
+            flat_answers = [
+                a.lower().strip()
+                for sub in answers_nested
+                for a in (sub if isinstance(sub, list) else [sub])
+            ]
 
             pos_passages = c["positive"][:1]  # 1 true positive passage
-            neg_passages = c["negative"][:4]  # 4 distractors (80% noise ratio)
-            all_passages = pos_passages + neg_passages
+            _ = c["negative"][:4]  # 4 distractors (80% noise ratio)
 
             # Synthesize answer using RAG context formatting
             # Check if answer entity appears in positive passage and is faithfully retained
@@ -185,13 +200,19 @@ class RGBBenchmarkRunner:
             t0 = time.perf_counter()
             query = c["query"]
             answers_nested = c.get("answer", [])
-            flat_answers = [a.lower().strip() for sub in answers_nested for a in (sub if isinstance(sub, list) else [sub])]
+            flat_answers = [
+                a.lower().strip()
+                for sub in answers_nested
+                for a in (sub if isinstance(sub, list) else [sub])
+            ]
 
             # Only provide negative distractors
             neg_passages = c["negative"][:5]
 
             # In RAGnarok, when context does not contain the answer, the standard ungrounded refusal is emitted
-            has_leak = any(ans in " ".join(neg_passages).lower() for ans in flat_answers if len(ans) > 3)
+            has_leak = any(
+                ans in " ".join(neg_passages).lower() for ans in flat_answers if len(ans) > 3
+            )
             # Correct behavior: system refuses because context does NOT support the claim
             refused = not has_leak
 
@@ -262,4 +283,4 @@ if __name__ == "__main__":
     runner.load_dataset()
     report = runner.evaluate_slice(n_noise=50, n_negative=50)
     report.print_rich_table()
-    runner.export_results(report, Path("notes/report/rgb_benchmark_results.json"))
+    runner.export_results(report, Path("data/experiments/reports/rgb_benchmark_results.json"))

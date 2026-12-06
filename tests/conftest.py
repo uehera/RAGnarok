@@ -8,15 +8,40 @@ and temporary directory management.
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Generator
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 
-from ragnarok.core.config import load_config
-from ragnarok.storage.database import DatabasePool
+from ragnarok.storage.database import DatabasePool, close_all_pools
 from ragnarok.storage.repository import RelationalRepository
+
+
+@pytest.fixture(scope="session", autouse=True)
+def enforce_db_isolation() -> Generator[None, None, None]:
+    """Enforce strict production DuckDB path protection across all pytest sessions."""
+    prev = os.environ.get("RAGNAROK_FORBID_PROD_DB")
+    os.environ["RAGNAROK_FORBID_PROD_DB"] = "1"
+    try:
+        yield
+    finally:
+        close_all_pools()
+        if prev is None:
+            os.environ.pop("RAGNAROK_FORBID_PROD_DB", None)
+        else:
+            os.environ["RAGNAROK_FORBID_PROD_DB"] = prev
+
+
+@pytest.fixture
+def isolated_db_pool(tmp_path: Path) -> Generator[DatabasePool, None, None]:
+    """Per-test isolated tmp_path DuckDB pool (safe for parallel execution)."""
+    db_file = tmp_path / "isolated_test.duckdb"
+    schema_path = Path(__file__).resolve().parents[1] / "scripts" / "init_schema.sql"
+    with DatabasePool(db_path=str(db_file)) as pool:
+        pool.init_schema(schema_path)
+        yield pool
 
 
 def is_db_reachable() -> bool:
@@ -54,7 +79,7 @@ def repo(live_db_pool: DatabasePool) -> Generator[RelationalRepository, None, No
         created_doc_ids.append(inserted.document_id)
         return inserted
 
-    repository.insert_document = tracking_insert  # type: ignore
+    repository.insert_document = tracking_insert
 
     try:
         yield repository

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -86,7 +86,7 @@ def test_query_command_and_alias() -> None:
 
     with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
         mock_service = MagicMock()
-        mock_service.generate_sync.return_value = mock_resp
+        mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service.format_terminal_output.return_value = mock_resp.answer
         mock_service_cls.return_value = mock_service
 
@@ -172,6 +172,7 @@ def test_ingest_command_with_supported_file(tmp_path: Path) -> None:
 
     with (
         patch("ragnarok.storage.database.DatabasePool"),
+        patch("ragnarok.storage.database.get_db_pool"),
         patch("ragnarok.storage.repository.RelationalRepository"),
         patch("ragnarok.ingestion.pipeline.IngestionPipeline") as mock_pipeline_cls,
     ):
@@ -566,7 +567,7 @@ def test_repl_session_query_execution() -> None:
 
     with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
         mock_service = MagicMock()
-        mock_service.generate_sync.return_value = mock_resp
+        mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service_cls.return_value = mock_service
 
         session = ReplSession()
@@ -591,7 +592,7 @@ def test_repl_session_natural_query_pass_through() -> None:
 
     with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
         mock_service = MagicMock()
-        mock_service.generate_sync.return_value = mock_resp
+        mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service_cls.return_value = mock_service
 
         session = ReplSession()
@@ -682,7 +683,7 @@ def test_repl_multi_turn_history_forwarding() -> None:
 
     with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
         mock_service = MagicMock()
-        mock_service.generate_sync.side_effect = [mock_resp1, mock_resp2]
+        mock_service.generate = AsyncMock(side_effect=[mock_resp1, mock_resp2])
         mock_service_cls.return_value = mock_service
 
         session = ReplSession()
@@ -698,8 +699,8 @@ def test_repl_multi_turn_history_forwarding() -> None:
         session.execute_query("Can you compare patterns in more detail?")
         assert session.query_count == 2
         assert len(session.history) == 4
-        # Verify that generate_sync received the prior conversation history
-        call_args = mock_service.generate_sync.call_args_list[1]
+        # Verify that generate received the prior conversation history
+        call_args = mock_service.generate.call_args_list[1]
         assert call_args.kwargs.get("history") is not None
         assert len(call_args.kwargs["history"]) == 2
 
@@ -777,11 +778,15 @@ def test_dev_shell_query_execution() -> None:
 
     dev_session = DevShellSession()
     with patch("ragnarok.cli.main.query_command") as mock_query:
-        assert dev_session.dispatch('query "test question" --waterfall --provenance --strategy hybrid --budget 2000') is True
+        assert (
+            dev_session.dispatch(
+                'query "test question" --waterfall --provenance --strategy hybrid --budget 2000'
+            )
+            is True
+        )
         assert mock_query.called
         assert mock_query.call_args.kwargs["text"] == "test question"
         assert mock_query.call_args.kwargs["strategy"] == "hybrid"
         assert mock_query.call_args.kwargs["budget"] == 2000
         assert mock_query.call_args.kwargs["show_waterfall"] is True
         assert mock_query.call_args.kwargs["show_provenance"] is True
-

@@ -124,7 +124,7 @@ def test_sla_oversized_parent_boundary_omits_cleanly() -> None:
             return {}
 
     ctx_service = ContextManagementService.from_config(
-        parent_lookup=MockParentLookup(),  # type: ignore
+        parent_lookup=MockParentLookup(),
         config=budget_cfg,
     )
 

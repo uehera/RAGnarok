@@ -17,17 +17,16 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from ragnarok.api.app import app
 from ragnarok.cli.main import app as cli_app
-from ragnarok.context.contract import ContextBlock, AssembledContextPayload
+from ragnarok.context.contract import AssembledContextPayload, ContextBlock
 from ragnarok.generation.contract import CitationFootnote, GenerationResponse, LatencyMetrics
 from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagResult
 
@@ -168,7 +167,6 @@ def test_api_query_safe_synthesis() -> None:
         model_used="mock-model",
         fallback_triggered=False,
         latency_metrics=LatencyMetrics(ttft_ms=50.0, total_duration_ms=120.0),
-        is_grounded=True,
     )
 
     with (
@@ -176,10 +174,10 @@ def test_api_query_safe_synthesis() -> None:
             "ragnarok.api.routes.retrieve_and_assemble_context",
             return_value=(mock_payload, [], {"retrieval_ms": 10.0}),
         ),
-        patch("ragnarok.api.routes.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.gateway.service.GenerationService.from_config") as mock_service_cls,
     ):
         mock_svc = MagicMock()
-        mock_svc.generate_sync.return_value = mock_gen_response
+        mock_svc.generate = AsyncMock(return_value=mock_gen_response)
         mock_service_cls.return_value = mock_svc
 
         response = client.post(
@@ -226,7 +224,6 @@ def test_api_query_no_citations_omits_evidence() -> None:
         model_used="mock-model",
         fallback_triggered=False,
         latency_metrics=LatencyMetrics(ttft_ms=50.0, total_duration_ms=100.0),
-        is_grounded=False,
     )
 
     with (
@@ -234,10 +231,10 @@ def test_api_query_no_citations_omits_evidence() -> None:
             "ragnarok.api.routes.retrieve_and_assemble_context",
             return_value=(mock_payload, [], {"retrieval_ms": 10.0}),
         ),
-        patch("ragnarok.api.routes.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.gateway.service.GenerationService.from_config") as mock_service_cls,
     ):
         mock_svc = MagicMock()
-        mock_svc.generate_sync.return_value = mock_gen_response
+        mock_svc.generate = AsyncMock(return_value=mock_gen_response)
         mock_service_cls.return_value = mock_svc
 
         response = client.post(
@@ -265,25 +262,99 @@ def test_api_chat_stream_guardrail_refusal() -> None:
         assert any("[DONE]" in line for line in lines)
 
 
-def test_api_ingest_upload(tmp_path: Path) -> None:
-    """Verifies POST /api/ingest accepts multipart file upload."""
-    sample_content = b"# API Test Document\n\nThis is a clean verification document for API testing."
+def test_api_ingest_upload(tmp_path: Path, isolated_db_pool: Any) -> None:
+    """Verifies POST /api/ingest accepts multipart file upload using isolated tmp_path storage."""
+    from ragnarok.core.config import load_config
+    from ragnarok.indexing.reindexer import ReindexService
+
+    cfg = load_config()
+    cfg.ingestion.staging_directory = tmp_path / "staging"
+    cfg.ingestion.raw_directory = tmp_path / "raw"
+    cfg.ingestion.parsed_directory = tmp_path / "parsed"
+    cfg.guardrails.quarantine_directory = tmp_path / "quarantine"
+    upload_root = tmp_path / "uploads"
+    bm25_dir = tmp_path / "indexes" / "bm25"
+    dense_dir = tmp_path / "indexes" / "dense"
+
+    orig_reindexer_init = ReindexService.__init__
+
+    def _isolated_reindexer_init(
+        self: Any,
+        repository: Any,
+        config: Any = None,
+        bm25_index_dir: Path | str = bm25_dir,
+        dense_index_dir: Path | str = dense_dir,
+        embedder: Any = None,
+    ) -> None:
+        orig_reindexer_init(
+            self,
+            repository=repository,
+            config=config,
+            bm25_index_dir=bm25_dir,
+            dense_index_dir=dense_dir,
+            embedder=embedder,
+        )
+
+    sample_content = (
+        b"# API Test Document\n\nThis is a clean verification document for API testing."
+    )
     files = {"file": ("api_test_doc.md", io.BytesIO(sample_content), "text/markdown")}
 
-    response = client.post("/api/ingest", files=files)
+    with (
+        patch("ragnarok.api.routes.get_db_pool", return_value=isolated_db_pool),
+        patch("ragnarok.api.routes.load_config", return_value=cfg),
+        patch(
+            "ragnarok.api.routes.resolve_repo_path",
+            side_effect=lambda p: upload_root if str(p) == "data/uploads" else (tmp_path / p),
+        ),
+        patch.object(ReindexService, "__init__", _isolated_reindexer_init),
+    ):
+        response = client.post("/api/ingest", files=files)
     assert response.status_code == 200
     data = response.json()
     assert data["status"] in ("success", "duplicate")
     assert data["filename"] == "api_test_doc.md"
+    assert any(upload_root.glob("*_api_test_doc.md"))
+    assert bm25_dir.exists()
+    assert dense_dir.exists()
 
 
-def test_api_reindex_endpoint() -> None:
-    """Verifies POST /api/reindex triggers dual index rebuilding."""
-    response = client.post("/api/reindex")
+def test_api_reindex_endpoint(tmp_path: Path, isolated_db_pool: Any) -> None:
+    """Verifies POST /api/reindex triggers dual index rebuilding in isolated tmp_path dirs."""
+    from ragnarok.indexing.reindexer import ReindexService
+
+    bm25_dir = tmp_path / "indexes" / "bm25"
+    dense_dir = tmp_path / "indexes" / "dense"
+    orig_reindexer_init = ReindexService.__init__
+
+    def _isolated_reindexer_init(
+        self: Any,
+        repository: Any,
+        config: Any = None,
+        bm25_index_dir: Path | str = bm25_dir,
+        dense_index_dir: Path | str = dense_dir,
+        embedder: Any = None,
+    ) -> None:
+        orig_reindexer_init(
+            self,
+            repository=repository,
+            config=config,
+            bm25_index_dir=bm25_dir,
+            dense_index_dir=dense_dir,
+            embedder=embedder,
+        )
+
+    with (
+        patch("ragnarok.api.routes.get_db_pool", return_value=isolated_db_pool),
+        patch.object(ReindexService, "__init__", _isolated_reindexer_init),
+    ):
+        response = client.post("/api/reindex")
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "success"
     assert "indexed_chunks" in data
+    assert bm25_dir.exists()
+    assert dense_dir.exists()
 
 
 def test_cli_ui_and_serve_help() -> None:
@@ -306,13 +377,17 @@ def test_api_query_self_rag_direct_generate() -> None:
     )
     with (
         patch("ragnarok.api.routes.SelfRagGate.evaluate", return_value=mock_sr),
-        patch("litellm.completion") as mock_completion,
+        patch("litellm.acompletion") as mock_acompletion,
     ):
-        mock_choice = MagicMock()
-        mock_choice.message.content = "Hello! I am RAGnarok. How can I assist you?"
-        mock_resp = MagicMock()
-        mock_resp.choices = [mock_choice]
-        mock_completion.return_value = mock_resp
+
+        async def _mock_stream():
+            for chunk_text in ["Hello! ", "I am RAGnarok. How can I assist you?"]:
+                chunk = MagicMock()
+                chunk.choices = [MagicMock()]
+                chunk.choices[0].delta.content = chunk_text
+                yield chunk
+
+        mock_acompletion.return_value = _mock_stream()
 
         response = client.post(
             "/api/query",
@@ -337,6 +412,7 @@ def test_api_chat_stream_self_rag_direct_generate() -> None:
         patch("ragnarok.api.routes.SelfRagGate.evaluate", return_value=mock_sr),
         patch("ragnarok.api.routes.stream_with_fallback") as mock_fallback,
     ):
+
         async def mock_stream_tokens():
             for t in ["Two ", "plus ", "two ", "is ", "four."]:
                 yield t
