@@ -15,35 +15,25 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
-import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ragnarok.context.contract import AssembledContextPayload
-from ragnarok.core.config import AppConfig, SelfRagConfig, load_config
+from ragnarok.core.config import SelfRagConfig, load_config, resolve_repo_path
 from ragnarok.evals.ragas_bench import RagasBenchmarkRunner
-from ragnarok.generation.citations import resolve_citations
+from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
 from ragnarok.generation.fallback import stream_with_fallback
-from ragnarok.generation.generator import AnswerGenerator
-from ragnarok.generation.prompts import (
-    build_direct_generation_messages,
-    build_generation_messages,
-)
-from ragnarok.guardrails.output_guard import SpeculativeStreamSanitizer
-from ragnarok.generation.service import GenerationService
 from ragnarok.guardrails import GuardrailsService, format_guardrail_refusal
 from ragnarok.ingestion.pipeline import IngestionPipeline
 from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
 from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagGate
-from ragnarok.storage.database import DatabasePool
+from ragnarok.storage.database import get_db_pool
 from ragnarok.storage.repository import RelationalRepository
 
 logger = structlog.get_logger(__name__)
@@ -63,10 +53,10 @@ class QueryRequest(BaseModel):
 def get_stats() -> dict[str, Any]:
     """Returns repository stats: document counts, chunks, and index status."""
     config = load_config()
-    db_path = Path(config.secrets.db_path)
-    bm25_path = Path("data/indexes/bm25")
-    dense_path = Path("data/indexes/dense")
-    quarantine_path = Path("data/quarantine")
+    db_path = resolve_repo_path(config.secrets.db_path)
+    bm25_path = resolve_repo_path("data/indexes/bm25")
+    dense_path = resolve_repo_path("data/indexes/dense")
+    quarantine_path = resolve_repo_path(config.guardrails.quarantine_directory)
 
     doc_count = 0
     chunk_count = 0
@@ -76,7 +66,7 @@ def get_stats() -> dict[str, Any]:
         quarantine_count = len(list(quarantine_path.glob("*.json")))
 
     try:
-        pool = DatabasePool(db_path=str(db_path))
+        pool = get_db_pool(db_path=str(db_path))
         with pool.connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM documents;")
             if row := cur.fetchone():
@@ -113,13 +103,17 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
 
     # 1. Input Guardrails Check
     guard_decision = guard_service.validate_input(req.query)
-    if not guard_decision.is_safe or (config.guardrails.strict_mode and not guard_decision.is_topical):
+    if not guard_decision.is_safe or (
+        config.guardrails.strict_mode and not guard_decision.is_topical
+    ):
         incident_id = f"SEC-{uuid4().hex[:8].upper()}"
         reason_text = guard_decision.matched_pattern or ""
         if not reason_text or reason_text.strip() == "":
             reason_text = f"The query violated security safety policy ({guard_decision.threat_rule or 'INJECTION_DETECTED'})."
         elif len(reason_text) < 25 and not reason_text.lower().startswith("the query"):
-            reason_text = f"Adversarial signature detected: '{reason_text}', which is a security violation."
+            reason_text = (
+                f"Adversarial signature detected: '{reason_text}', which is a security violation."
+            )
 
         return {
             "is_safe": False,
@@ -131,7 +125,9 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
             "tier": guard_decision.tier,
             "latency_ms": guard_decision.latency_ms,
             "incident_id": incident_id,
-            "severity": "CRITICAL" if guard_decision.violation_type in ("injection", "control_char") else "HIGH",
+            "severity": "CRITICAL"
+            if guard_decision.violation_type in ("injection", "control_char")
+            else "HIGH",
             "knowledge_type": "SECURITY_BLOCKED",
             "answer": guard_decision.fallback_message,
             "citations": [],
@@ -150,34 +146,23 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         self_rag_reasoning = sr_result.reasoning
 
     if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
-        import litellm
-
-        gen_service = GenerationService.from_config(config=config)
-        models = gen_service.generator._build_model_list()
-        messages = build_direct_generation_messages(query=req.query, history=req.history)
-        model_used = models[0] if models else "default"
-        answer_text = ""
-        try:
-            resp = litellm.completion(
-                model=model_used,
-                messages=messages,
-                temperature=config.generation.temperature,
-                max_tokens=config.generation.max_tokens,
-            )
-            if hasattr(resp, "choices") and resp.choices:
-                answer_text = resp.choices[0].message.content or ""
-        except Exception as exc:
-            logger.warning("Direct generation error, falling back", error=str(exc))
-            answer_text = f"Direct generation completed: {req.query}"
-
+        gateway = UniversalGenerationGateway.from_config(config=config)
+        gw_req = GenerationGatewayRequest(
+            query=req.query,
+            mode="direct_parametric",
+            history=req.history,
+            stream=False,
+        )
+        gw_res = gateway.execute(gw_req)
+        response = gw_res.response
         return {
             "is_safe": True,
-            "answer": answer_text,
+            "answer": response.answer,
             "citations": [],
             "evidence": [],
-            "model_used": model_used,
+            "model_used": response.model_used,
             "is_grounded": True,
-            "secrets_redacted": False,
+            "secrets_redacted": response.secrets_redacted,
             "self_rag_decision": self_rag_decision,
             "self_rag_reasoning": self_rag_reasoning,
         }
@@ -192,69 +177,88 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         budget=effective_budget,
     )
 
-    # 4. Generation
-    service = GenerationService.from_config(config=config)
-    response = service.generate_sync(
-        query=req.query,
-        context=context_payload,
-        history=req.history,
+    # 4. Guarded Generation via Universal Generation Gateway
+    gateway = UniversalGenerationGateway.from_config(config=config)
+    bundle = getattr(context_payload, "gateway_bundle", None) or gateway.build_bundle_from_context(
+        context_payload
     )
+    gw_req = GenerationGatewayRequest(
+        query=req.query,
+        mode="grounded_rag",
+        evidence_bundle=bundle,
+        history=req.history,
+        stream=False,
+    )
+    gw_res = gateway.execute(gw_req)
+    response = gw_res.response
 
     evidence_cards: list[dict[str, Any]] = []
     for b in getattr(context_payload, "context_blocks", []):
         from ragnarok.context.formatter import format_heading_path
 
-        evidence_cards.append({
-            "source_index": b.source_index,
-            "filename": b.filename,
-            "section": format_heading_path(b.heading_path),
-            "content": b.content,
-            "tokens": b.token_count,
-            "best_child_rank": b.best_child_rank,
-        })
+        evidence_cards.append(
+            {
+                "source_index": b.source_index,
+                "filename": b.filename,
+                "section": format_heading_path(b.heading_path),
+                "content": b.content,
+                "tokens": b.token_count,
+                "best_child_rank": b.best_child_rank,
+            }
+        )
 
     citations_data: list[dict[str, Any]] = []
     cited_indices: set[int] = set()
     for c in response.citations:
         idx = getattr(c, "citation_index", getattr(c, "index", 1))
         cited_indices.add(idx)
-        citations_data.append({
-            "index": idx,
-            "filename": c.filename,
-            "parent_id": str(c.parent_chunk_id) if c.parent_chunk_id else "",
-            "heading": c.heading_path,
-        })
+        citations_data.append(
+            {
+                "index": idx,
+                "filename": c.filename,
+                "parent_id": str(c.parent_chunk_id) if c.parent_chunk_id else "",
+                "heading": c.heading_path,
+            }
+        )
 
     # Strict conditional: Sources only appear when they actually support the generated answer
-    supporting_evidence = [
-        b for b in evidence_cards if b["source_index"] in cited_indices
-    ]
+    supporting_evidence = [b for b in evidence_cards if b["source_index"] in cited_indices]
 
-    knowledge_type = "CORPUS_GROUNDED" if supporting_evidence else (
-        "PARAMETRIC" if self_rag_decision == "DIRECT_GENERATE" else "UNGROUNDED_WARNING"
+    knowledge_type = (
+        "CORPUS_GROUNDED"
+        if supporting_evidence
+        else ("PARAMETRIC" if self_rag_decision == "DIRECT_GENERATE" else "UNGROUNDED_WARNING")
     )
 
     retrieval_ms = round(sum(timings.values()), 1) if timings else 0.0
     strategy_label = req.strategy.upper() + (" + RERANK" if req.rerank else "")
     candidate_count = len(candidates)
     parent_count = len(getattr(context_payload, "context_blocks", [])) if context_payload else 0
-    chunks_str = f"{candidate_count} candidates ({parent_count} parents)" if candidates else f"{parent_count} parents"
+    chunks_str = (
+        f"{candidate_count} candidates ({parent_count} parents)"
+        if candidates
+        else f"{parent_count} parents"
+    )
 
-    retrieval_metrics = {
-        "latency_ms": retrieval_ms,
-        "latency_formatted": f"{retrieval_ms}ms",
-        "strategy": strategy_label,
-        "chunks": chunks_str,
-        "candidate_count": candidate_count,
-        "parent_count": parent_count,
-    } if self_rag_decision != "DIRECT_GENERATE" else {
-        "latency_ms": 0.0,
-        "latency_formatted": "0ms (Parametric)",
-        "strategy": "DIRECT (SELF-RAG)",
-        "chunks": "0 (Bypassed)",
-        "candidate_count": 0,
-        "parent_count": 0,
-    }
+    retrieval_metrics = (
+        {
+            "latency_ms": retrieval_ms,
+            "latency_formatted": f"{retrieval_ms}ms",
+            "strategy": strategy_label,
+            "chunks": chunks_str,
+            "candidate_count": candidate_count,
+            "parent_count": parent_count,
+        }
+        if self_rag_decision != "DIRECT_GENERATE"
+        else {
+            "latency_ms": 0.0,
+            "latency_formatted": "0ms (Parametric)",
+            "strategy": "DIRECT (SELF-RAG)",
+            "chunks": "0 (Bypassed)",
+            "candidate_count": 0,
+            "parent_count": 0,
+        }
+    )
 
     return {
         "is_safe": True,
@@ -266,6 +270,7 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         "secrets_redacted": response.secrets_redacted,
         "knowledge_type": knowledge_type,
         "retrieval_metrics": retrieval_metrics,
+        "raes_telemetry": getattr(context_payload, "raes_telemetry", None),
     }
 
 
@@ -278,7 +283,9 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
     async def event_generator():
         # 1. Input Guardrails Check
         guard_decision = guard_service.validate_input(req.query)
-        if not guard_decision.is_safe or (config.guardrails.strict_mode and not guard_decision.is_topical):
+        if not guard_decision.is_safe or (
+            config.guardrails.strict_mode and not guard_decision.is_topical
+        ):
             incident_id = f"SEC-{uuid4().hex[:8].upper()}"
             reason_text = guard_decision.matched_pattern or ""
             if not reason_text or reason_text.strip() == "":
@@ -296,7 +303,9 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 "tier": guard_decision.tier,
                 "latency_ms": guard_decision.latency_ms,
                 "incident_id": incident_id,
-                "severity": "CRITICAL" if guard_decision.violation_type in ("injection", "control_char") else "HIGH",
+                "severity": "CRITICAL"
+                if guard_decision.violation_type in ("injection", "control_char")
+                else "HIGH",
                 "retrieval_metrics": {
                     "latency_ms": guard_decision.latency_ms,
                     "latency_formatted": f"{guard_decision.latency_ms:.2f}ms",
@@ -326,16 +335,22 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
 
         # 3. Retrieval & Context Assembly (Bypassed if DIRECT_GENERATE)
         evidence_cards: list[dict[str, Any]] = []
-        provenance = {}
-        context_text = ""
         timings: dict[str, float] = {}
         candidates: list[Any] = []
         context_payload: Any = None
+        gateway = UniversalGenerationGateway.from_config(config=config)
 
         if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
-            messages = build_direct_generation_messages(query=req.query, history=req.history)
+            gw_req = GenerationGatewayRequest(
+                query=req.query,
+                mode="direct_parametric",
+                history=req.history,
+                stream=True,
+            )
         else:
-            effective_budget = req.budget if req.budget > 0 else config.context_management.max_tokens
+            effective_budget = (
+                req.budget if req.budget > 0 else config.context_management.max_tokens
+            )
             context_payload, candidates, timings = await loop.run_in_executor(
                 None,
                 lambda: retrieve_and_assemble_context(
@@ -346,70 +361,45 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                     budget=effective_budget,
                 ),
             )
-            context_text = context_payload.assembled_context_text
-            provenance = context_payload.provenance_map
 
             for b in getattr(context_payload, "context_blocks", []):
                 from ragnarok.context.formatter import format_heading_path
 
-                evidence_cards.append({
-                    "source_index": b.source_index,
-                    "filename": b.filename,
-                    "section": format_heading_path(b.heading_path),
-                    "content": b.content,
-                    "tokens": b.token_count,
-                    "best_child_rank": b.best_child_rank,
-                })
+                evidence_cards.append(
+                    {
+                        "source_index": b.source_index,
+                        "filename": b.filename,
+                        "section": format_heading_path(b.heading_path),
+                        "content": b.content,
+                        "tokens": b.token_count,
+                        "best_child_rank": b.best_child_rank,
+                    }
+                )
 
-            messages = build_generation_messages(
+            bundle = getattr(
+                context_payload, "gateway_bundle", None
+            ) or gateway.build_bundle_from_context(context_payload)
+            gw_req = GenerationGatewayRequest(
                 query=req.query,
-                context=context_text,
+                mode="grounded_rag",
+                evidence_bundle=bundle,
                 history=req.history,
+                stream=True,
             )
 
-        # 4. Stream Synthesis
-        gen_service = GenerationService.from_config(config=config)
-        generator = gen_service.generator
-        models = generator._build_model_list()
-
-        start_time = time.perf_counter()
-        first_token_time: float | None = None
-        buffer_chunks: list[str] = []
-        stream_sanitizer = SpeculativeStreamSanitizer(window_size=35)
-
+        # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
         try:
-            token_stream, model_used, fallback_triggered = await stream_with_fallback(
-                models=models,
-                messages=messages,
-                client=generator.client,
-            )
+            final_result: Any = None
+            async for event in gateway.execute_stream(gw_req, stream_fn=stream_with_fallback):
+                if event["type"] == "token":
+                    yield f"data: {json.dumps({'type': 'token', 'token': event['token']})}\n\n"
+                elif event["type"] == "final":
+                    final_result = event["result"]
 
-            async for token in token_stream:
-                if first_token_time is None:
-                    first_token_time = time.perf_counter()
-
-                safe_token = stream_sanitizer.feed(token)
-                if safe_token:
-                    buffer_chunks.append(safe_token)
-                    yield f"data: {json.dumps({'type': 'token', 'token': safe_token})}\n\n"
-
-            # Flush remaining sanitizer buffer
-            final_token = stream_sanitizer.flush()
-            if final_token:
-                buffer_chunks.append(final_token)
-                yield f"data: {json.dumps({'type': 'token', 'token': final_token})}\n\n"
-
-            full_answer = "".join(buffer_chunks)
-            total_duration_ms = (time.perf_counter() - start_time) * 1000.0
-            ttft_ms = (
-                (first_token_time - start_time) * 1000.0 if first_token_time else total_duration_ms
-            )
-
-            # Resolve inline citations
-            valid_citations, _ = resolve_citations(
-                text=full_answer,
-                provenance_map=provenance,
-            )
+            response = final_result.response
+            valid_citations = response.citations
+            model_used = response.model_used
+            fallback_triggered = response.fallback_triggered
 
             citations_data = [
                 {
@@ -423,36 +413,48 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
 
             # Strict conditional: Sources only appear when they actually support the generated answer
             cited_indices = {c.citation_index for c in valid_citations}
-            supporting_evidence = [
-                b for b in evidence_cards if b["source_index"] in cited_indices
-            ]
+            supporting_evidence = [b for b in evidence_cards if b["source_index"] in cited_indices]
 
-            cleaned_answer = full_answer
-            knowledge_type = "CORPUS_GROUNDED" if supporting_evidence else (
-                "PARAMETRIC" if self_rag_decision == "DIRECT_GENERATE" else "UNGROUNDED_WARNING"
+            cleaned_answer = response.answer
+            knowledge_type = (
+                "CORPUS_GROUNDED"
+                if supporting_evidence
+                else (
+                    "PARAMETRIC" if self_rag_decision == "DIRECT_GENERATE" else "UNGROUNDED_WARNING"
+                )
             )
 
             retrieval_ms = round(sum(timings.values()), 1) if timings else 0.0
             strategy_label = req.strategy.upper() + (" + RERANK" if req.rerank else "")
             candidate_count = len(candidates)
-            parent_count = len(getattr(context_payload, "context_blocks", [])) if context_payload else 0
-            chunks_str = f"{candidate_count} candidates ({parent_count} parents)" if candidates else f"{parent_count} parents"
+            parent_count = (
+                len(getattr(context_payload, "context_blocks", [])) if context_payload else 0
+            )
+            chunks_str = (
+                f"{candidate_count} candidates ({parent_count} parents)"
+                if candidates
+                else f"{parent_count} parents"
+            )
 
-            retrieval_metrics = {
-                "latency_ms": retrieval_ms,
-                "latency_formatted": f"{retrieval_ms}ms",
-                "strategy": strategy_label,
-                "chunks": chunks_str,
-                "candidate_count": candidate_count,
-                "parent_count": parent_count,
-            } if self_rag_decision != "DIRECT_GENERATE" else {
-                "latency_ms": 0.0,
-                "latency_formatted": "0ms (Parametric)",
-                "strategy": "DIRECT (SELF-RAG)",
-                "chunks": "0 (Bypassed)",
-                "candidate_count": 0,
-                "parent_count": 0,
-            }
+            retrieval_metrics = (
+                {
+                    "latency_ms": retrieval_ms,
+                    "latency_formatted": f"{retrieval_ms}ms",
+                    "strategy": strategy_label,
+                    "chunks": chunks_str,
+                    "candidate_count": candidate_count,
+                    "parent_count": parent_count,
+                }
+                if self_rag_decision != "DIRECT_GENERATE"
+                else {
+                    "latency_ms": 0.0,
+                    "latency_formatted": "0ms (Parametric)",
+                    "strategy": "DIRECT (SELF-RAG)",
+                    "chunks": "0 (Bypassed)",
+                    "candidate_count": 0,
+                    "parent_count": 0,
+                }
+            )
 
             done_payload = {
                 "type": "done",
@@ -465,6 +467,7 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 "self_rag_reasoning": self_rag_reasoning,
                 "knowledge_type": knowledge_type,
                 "retrieval_metrics": retrieval_metrics,
+                "raes_telemetry": getattr(context_payload, "raes_telemetry", None),
             }
             yield f"data: {json.dumps(done_payload)}\n\n"
             yield "data: [DONE]\n\n"
@@ -483,7 +486,7 @@ def list_documents() -> list[dict[str, Any]]:
     """Returns all ingested documents stored in DuckDB with chunk metrics."""
     config = load_config()
     try:
-        pool = DatabasePool(db_path=config.secrets.db_path)
+        pool = get_db_pool(db_path=config.secrets.db_path)
         repo = RelationalRepository(pool)
         docs = repo.list_all_documents()
         chunk_counts: dict[str, int] = {}
@@ -513,7 +516,7 @@ def list_documents() -> list[dict[str, Any]]:
 async def trigger_reindex() -> dict[str, Any]:
     """Rebuilds BM25 and TurboVec search indexes from all stored chunks in DuckDB."""
     config = load_config()
-    pool = DatabasePool(db_path=config.secrets.db_path)
+    pool = get_db_pool(db_path=config.secrets.db_path)
     repo = RelationalRepository(pool)
     from ragnarok.indexing.reindexer import ReindexService
 
@@ -534,17 +537,17 @@ async def trigger_reindex() -> dict[str, Any]:
 @router.post("/ingest")
 async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
     """Uploads and ingests a document file with automatic quarantine isolation and immediate index syncing."""
-    upload_dir = Path("data/uploads")
+    upload_dir = resolve_repo_path("data/uploads")
     upload_dir.mkdir(parents=True, exist_ok=True)
 
     safe_filename = Path(file.filename or "upload.txt").name
-    target_path = upload_dir / safe_filename
+    target_path = upload_dir / f"{uuid4().hex[:8]}_{safe_filename}"
 
     with target_path.open("wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
     config = load_config()
-    pool = DatabasePool(db_path=config.secrets.db_path)
+    pool = get_db_pool(db_path=str(resolve_repo_path(config.secrets.db_path)))
     repo = RelationalRepository(pool)
     pipeline = IngestionPipeline(config=config, repository=repo)
 
@@ -592,7 +595,8 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
 @router.get("/quarantine")
 def list_quarantine_incidents() -> list[dict[str, Any]]:
     """Lists all quarantined adversarial documents and their audit metadata."""
-    quarantine_dir = Path("data/quarantine")
+    config = load_config()
+    quarantine_dir = resolve_repo_path(config.guardrails.quarantine_directory)
     if not quarantine_dir.exists():
         return []
 
@@ -729,9 +733,33 @@ def get_benchmarks() -> dict[str, Any]:
     recall_curve = {
         "k_labels": ["K=1", "K=3", "K=5", "K=8", "K=10", "K=15", "K=20"],
         "k_values": [1, 3, 5, 8, 10, 15, 20],
-        "hybrid_rrf": [59.58, 72.78, round(float(hybrid_perf.get("recall_at_5", 0.7893)) * 100, 2), 83.34, round(float(hybrid_perf.get("recall_at_10", 0.8511)) * 100, 2), 88.36, 90.69],
-        "dense_only": [57.87, 70.98, round(float(dense_perf.get("recall_at_5", 0.7686)) * 100, 2), 83.12, round(float(dense_perf.get("recall_at_10", 0.8452)) * 100, 2), 86.42, 87.53],
-        "bm25_only": [52.86, 71.53, round(float(bm25_perf.get("recall_at_5", 0.7429)) * 100, 2), 80.20, round(float(bm25_perf.get("recall_at_10", 0.8287)) * 100, 2), 84.88, 86.03],
+        "hybrid_rrf": [
+            59.58,
+            72.78,
+            round(float(hybrid_perf.get("recall_at_5", 0.7893)) * 100, 2),
+            83.34,
+            round(float(hybrid_perf.get("recall_at_10", 0.8511)) * 100, 2),
+            88.36,
+            90.69,
+        ],
+        "dense_only": [
+            57.87,
+            70.98,
+            round(float(dense_perf.get("recall_at_5", 0.7686)) * 100, 2),
+            83.12,
+            round(float(dense_perf.get("recall_at_10", 0.8452)) * 100, 2),
+            86.42,
+            87.53,
+        ],
+        "bm25_only": [
+            52.86,
+            71.53,
+            round(float(bm25_perf.get("recall_at_5", 0.7429)) * 100, 2),
+            80.20,
+            round(float(bm25_perf.get("recall_at_10", 0.8287)) * 100, 2),
+            84.88,
+            86.03,
+        ],
     }
 
     latency_curve = {

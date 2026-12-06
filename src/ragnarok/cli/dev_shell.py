@@ -91,9 +91,7 @@ class DevShellSession:
             "Operations",
             "Ingest & chunk documents into vault with auto-indexing",
         )
-        table.add_row(
-            "reindex (rx)", "Operations", "Rebuild BM25 and TurboVec indexes from DuckDB"
-        )
+        table.add_row("reindex (rx)", "Operations", "Rebuild BM25 and TurboVec indexes from DuckDB")
         table.add_row(
             "doctor (doc)", "Diagnostics", "Run 6-point environment, DB, and accelerator checks"
         )
@@ -101,7 +99,9 @@ class DevShellSession:
             "stats (st)", "Diagnostics", "Display database record counts and index disk sizes"
         )
         table.add_row(
-            "/source <N>, /s <N>", "Inspection", "Inspect full text and metadata for source block [N]"
+            "/source <N>, /s <N>",
+            "Inspection",
+            "Inspect full text and metadata for source block [N]",
         )
         table.add_row(
             'query "<text>" (q)',
@@ -113,7 +113,9 @@ class DevShellSession:
             "Staging",
             "Copy external file into docs/ or custom dir for ingestion",
         )
-        table.add_row("parse <file>", "Probe", "Inspect layout parser Markdown extraction in memory")
+        table.add_row(
+            "parse <file>", "Probe", "Inspect layout parser Markdown extraction in memory"
+        )
         table.add_row(
             "chunk <file>", "Probe", "Inspect two-stage parent/child boundaries & overlap"
         )
@@ -136,7 +138,9 @@ class DevShellSession:
             "guard <query>", "Probe", "Test input prompt injection & length filter guards"
         )
         table.add_row("pii <text>", "Probe", "Test secret, email, credential & IP redaction")
-        table.add_row("screening", "Probe", "Test in-flight context screening on adversarial evidence")
+        table.add_row(
+            "screening", "Probe", "Test in-flight context screening on adversarial evidence"
+        )
         table.add_row("auto", "Test", "Run automated pytest test suite (unit + integration)")
         table.add_row("eval", "Benchmark", "Run DeepEval 20-case Golden Dataset benchmark suite")
         table.add_row("ragas", "Benchmark", "Run RAGAS 4-metric formal evaluation benchmark suite")
@@ -176,7 +180,11 @@ class DevShellSession:
             from ragnarok.storage.database import DatabasePool
 
             config = load_config()
-            with DatabasePool(db_path=config.database.db_path) as pool, pool.connection() as conn, conn.cursor() as cur:
+            with (
+                DatabasePool(db_path=config.database.db_path) as pool,
+                pool.connection() as conn,
+                conn.cursor() as cur,
+            ):
                 cur.execute(
                     """
                     SELECT p.parent_index, d.filename, p.heading_path, p.content, p.parent_chunk_id
@@ -348,13 +356,17 @@ class DevShellSession:
             # Source Inspection
             elif cmd in ("/source", "source", "/s", "s"):
                 if not args:
-                    self.console.print("[yellow]Usage: /source <N> (inspect source block text)[/yellow]")
+                    self.console.print(
+                        "[yellow]Usage: /source <N> (inspect source block text)[/yellow]"
+                    )
                     return True
                 try:
                     idx = int(args[0])
                     self._display_single_source(idx)
                 except ValueError:
-                    self.console.print("[yellow]Source index must be an integer (e.g. /source 1)[/yellow]")
+                    self.console.print(
+                        "[yellow]Source index must be an integer (e.g. /source 1)[/yellow]"
+                    )
 
             # Query
             elif cmd in ("query", "q"):

@@ -6,15 +6,24 @@ Serves RESTful APIs, SSE event streams, and static single-page interface.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from ragnarok.api.routes import router
 from ragnarok.core.config import load_config
+from ragnarok.storage.database import close_all_pools
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Manages shared DuckDB pool lifecycle across FastAPI startup/shutdown."""
+    yield
+    close_all_pools()
 
 
 def create_app() -> FastAPI:
@@ -23,18 +32,40 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="RAGnarok API",
         description="Security-Aware Context Screening & Evidence Selection for RAG Systems",
-        version="0.1.0",
+        version="1.0.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=lifespan,
     )
 
+    allowed_origins = (
+        ["*"] if config.general.environment == "development" else config.api.cors_allow_origins
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def enforce_optional_api_key(request: Request, call_next):
+        if (
+            config.api.require_auth
+            and config.secrets.ragnarok_api_key is not None
+            and request.url.path.startswith("/api/")
+        ):
+            expected = config.secrets.ragnarok_api_key.get_secret_value()
+            provided = request.headers.get("X-API-Key") or ""
+            auth_header = request.headers.get("Authorization") or ""
+            if auth_header.startswith("Bearer "):
+                provided = auth_header[len("Bearer ") :].strip()
+            if provided != expected:
+                return JSONResponse(
+                    status_code=401, content={"detail": "Invalid or missing API key"}
+                )
+        return await call_next(request)
 
     @app.middleware("http")
     async def add_no_cache_headers(request, call_next):

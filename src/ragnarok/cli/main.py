@@ -25,7 +25,7 @@ try:
     import litellm
 
     litellm.suppress_debug_info = True
-    litellm.set_verbose = False
+    litellm.set_verbose = False  # pyright: ignore[reportPrivateImportUsage]
 except Exception:
     pass
 
@@ -140,7 +140,7 @@ def query_command(
     enable_rewrite: bool = typer.Option(
         False, "--rewrite", help="Enable pre-retrieval query rewriting."
     ),
-) -> None:
+) -> Any:
     """
     Execute full retrieval and live streaming synthesis for a query.
 
@@ -152,8 +152,10 @@ def query_command(
 
     try:
         from ragnarok.core.config import load_config
-        from ragnarok.generation.service import GenerationService
+        from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
         from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
+        from ragnarok.retrieval.rewriter import QueryRewriter
+        from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagGate
 
         config = load_config()
         if budget > 0:
@@ -168,35 +170,65 @@ def query_command(
 
         guard_service = GuardrailsService.from_config(config=config)
         guard_decision = guard_service.validate_input(text)
-        if not guard_decision.is_safe or (config.guardrails.strict_mode and not guard_decision.is_topical):
+        if not guard_decision.is_safe or (
+            config.guardrails.strict_mode and not guard_decision.is_topical
+        ):
             console.rule("[bold red]🛡️ Security Firewall: Threat Intercepted[/bold red]")
             console.print(format_guardrail_refusal(guard_decision))
-            console.rule("[bold red]────────────────────────────────────────────────────────────────────────[/bold red]")
+            console.rule(
+                "[bold red]────────────────────────────────────────────────────────────────────────[/bold red]"
+            )
             return
 
         start_time = time.perf_counter()
 
+        # Optional Self-RAG & Query Rewriting
+        effective_query = text
+        if config.self_rag.enabled:
+            sr_result = SelfRagGate(config=config.self_rag).evaluate(text)
+            if sr_result.decision == SelfRagDecision.DIRECT_GENERATE:
+                gateway = UniversalGenerationGateway.from_config(config=config, console=console)
+                gw_res = gateway.execute(
+                    GenerationGatewayRequest(
+                        query=text,
+                        mode="direct_parametric",
+                        stream=True,
+                        render_live=True,
+                    )
+                )
+                console.print(gateway.generation_service.format_terminal_output(gw_res.response))
+                return None
+
+        if config.query_rewriting.enabled:
+            effective_query = QueryRewriter(config=config.query_rewriting).rewrite(text)
+
         # 1. Retrieve candidates and expand parent context
         context_payload, candidates, stage_latencies = retrieve_and_assemble_context(
-            query=text,
+            query=effective_query,
             config=config,
             strategy=strategy,
             rerank=not no_rerank,
             budget=budget,
         )
 
-        service = GenerationService.from_config(config=config, console=console)
+        gateway = UniversalGenerationGateway.from_config(config=config, console=console)
+        bundle = gateway.build_bundle_from_context(context_payload)
 
-        # 2. Execute grounded streaming generation
-        response = service.generate_sync(
-            query=text,
-            context=context_payload,
-            render_live=True,
+        # 2. Execute grounded streaming generation via Universal Generation Gateway
+        gw_res = gateway.execute(
+            GenerationGatewayRequest(
+                query=text,
+                mode="grounded_rag",
+                evidence_bundle=bundle,
+                stream=True,
+                render_live=True,
+            )
         )
+        response = gw_res.response
         total_elapsed = (time.perf_counter() - start_time) * 1000.0
 
         # Render formatted output
-        console.print(service.format_terminal_output(response))
+        console.print(gateway.generation_service.format_terminal_output(response))
 
         # Multi-Surface Security & Grounding Audit Deck
         from rich.table import Table
@@ -209,12 +241,18 @@ def query_command(
 
         audit_table.add_row(
             "Surface 1 · Input Gateway :",
-            "[bold green]PASSED[/bold green] [dim](Sub-millisecond fast-path clean, 0 jailbreak patterns, SLA < 1.0ms)[/dim]",
+            f"[bold green]PASSED[/bold green] [dim](tier={guard_decision.tier}, latency={guard_decision.latency_ms:.2f}ms)[/dim]",
         )
-        audit_table.add_row(
-            "Surface 2 · Context Guard :",
-            f"[bold green]VERIFIED[/bold green] [dim]({context_payload.selected_parent_count} parent context blocks assembled, zero injection tags)[/dim]",
-        )
+        if context_payload.dropped_parents_count > 0:
+            audit_table.add_row(
+                "Surface 2 · Context Guard :",
+                f"[bold yellow]SCREENED[/bold yellow] [dim]({context_payload.selected_parent_count} kept, {context_payload.dropped_parents_count} dropped: {', '.join(context_payload.screened_threats)})[/dim]",
+            )
+        else:
+            audit_table.add_row(
+                "Surface 2 · Context Guard :",
+                f"[bold green]VERIFIED[/bold green] [dim]({context_payload.selected_parent_count} parent blocks assembled, {gw_res.verified_item_count} gateway-verified)[/dim]",
+            )
         if response.secrets_redacted:
             audit_table.add_row(
                 "Surface 3 · Stream Sanitizer:",
@@ -237,7 +275,9 @@ def query_command(
                 "[bold red]UNGROUNDED[/bold red] [dim](Entailment verification flagged ungrounded claim)[/dim]",
             )
         console.print(audit_table)
-        console.rule("[bold cyan]────────────────────────────────────────────────────────────────────────[/bold cyan]")
+        console.rule(
+            "[bold cyan]────────────────────────────────────────────────────────────────────────[/bold cyan]"
+        )
 
         # Post-Hoc Output Guard Warnings
         if response.secrets_redacted:
@@ -521,16 +561,18 @@ def ingest_command(
         ) as progress:
             task = progress.add_task("Ingesting documents...", total=len(files))
 
+            from ragnarok.core.models import Document
             from ragnarok.ingestion.pipeline import IngestionPipeline
-            from ragnarok.storage.database import DatabasePool
+            from ragnarok.storage.database import get_db_pool
             from ragnarok.storage.repository import RelationalRepository
 
             db_url = os.getenv("DATABASE_URL", config.secrets.database_url)
-            pool = DatabasePool(db_url)
+            pool = get_db_pool(db_url)
             repo = RelationalRepository(pool)
             pipeline = IngestionPipeline(repository=repo, config=config)
 
             newly_chunked_docs: list[Document] = []
+            indexed_count = 0
             for file_path in files:
                 try:
                     progress.update(task, description=f"Processing: {file_path.name}")
@@ -538,7 +580,9 @@ def ingest_command(
                     doc, is_duplicate = pipeline.process_file(file_path)
 
                     if is_duplicate:
-                        console.print(f"  [dim yellow][SKIPPED DUPLICATE][/dim yellow] {file_path.name}")
+                        console.print(
+                            f"  [dim yellow][SKIPPED DUPLICATE][/dim yellow] {file_path.name}"
+                        )
                         succeeded += 1
                     elif doc is not None and doc.status == "failed":
                         quarantined += 1

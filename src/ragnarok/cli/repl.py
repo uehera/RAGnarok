@@ -50,7 +50,7 @@ def configure_chat_logging(quiet: bool = True) -> None:
             import litellm
 
             litellm.suppress_debug_info = True
-            litellm.set_verbose = False
+            litellm.set_verbose = False  # pyright: ignore[reportPrivateImportUsage]
         except Exception:
             pass
     else:
@@ -142,7 +142,9 @@ class ReplSession:
         )
 
         self.console.print(help_table)
-        self.console.print("[dim]Tip: For ingestion, indexing, and diagnostic tools, use [bold yellow]rag dev[/bold yellow].[/dim]\n")
+        self.console.print(
+            "[dim]Tip: For ingestion, indexing, and diagnostic tools, use [bold yellow]rag dev[/bold yellow].[/dim]\n"
+        )
 
     def handle_slash_command(self, command: str) -> bool:
         """
@@ -240,9 +242,7 @@ class ReplSession:
             return query
 
         # Find the most recent user turn
-        prev_user_queries = [
-            turn["content"] for turn in self.history if turn.get("role") == "user"
-        ]
+        prev_user_queries = [turn["content"] for turn in self.history if turn.get("role") == "user"]
         if not prev_user_queries:
             return query
 
@@ -251,10 +251,29 @@ class ReplSession:
         # Follow-up indicators
         words = query.strip().lower().split()
         follow_up_tokens = {
-            "it", "they", "them", "this", "that", "these", "those",
-            "second", "third", "first", "compare", "more", "difference",
-            "summarize", "why", "how", "details", "expand", "patterns",
-            "approach", "both", "another", "instead",
+            "it",
+            "they",
+            "them",
+            "this",
+            "that",
+            "these",
+            "those",
+            "second",
+            "third",
+            "first",
+            "compare",
+            "more",
+            "difference",
+            "summarize",
+            "why",
+            "how",
+            "details",
+            "expand",
+            "patterns",
+            "approach",
+            "both",
+            "another",
+            "instead",
         }
         is_follow_up = len(words) <= 5 or any(w in follow_up_tokens for w in words)
 
@@ -273,7 +292,7 @@ class ReplSession:
 
         try:
             from ragnarok.core.config import load_config
-            from ragnarok.generation.service import GenerationService
+            from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
             from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
 
             config = load_config()
@@ -288,10 +307,14 @@ class ReplSession:
 
             guard_service = GuardrailsService.from_config(config=config)
             guard_decision = guard_service.validate_input(query)
-            if not guard_decision.is_safe or (config.guardrails.strict_mode and not guard_decision.is_topical):
+            if not guard_decision.is_safe or (
+                config.guardrails.strict_mode and not guard_decision.is_topical
+            ):
                 self.console.rule("[bold red]🛡️ Security Firewall: Threat Intercepted[/bold red]")
                 self.console.print(format_guardrail_refusal(guard_decision))
-                self.console.rule("[bold red]────────────────────────────────────────────────────────────────────────[/bold red]")
+                self.console.rule(
+                    "[bold red]────────────────────────────────────────────────────────────────────────[/bold red]"
+                )
                 return
 
             # Derive contextualized query for retrieval
@@ -311,15 +334,21 @@ class ReplSession:
             self.last_context_payload = context_payload
             self.last_stage_latencies = stage_latencies
 
-            service = GenerationService.from_config(config=config, console=self.console)
+            gateway = UniversalGenerationGateway.from_config(config=config, console=self.console)
+            bundle = gateway.build_bundle_from_context(context_payload)
 
-            # 2. Stream answer with assembled context and multi-turn history
-            response = service.generate_sync(
-                query=query,
-                context=context_payload,
-                render_live=True,
-                history=list(self.history),
+            # 2. Stream answer with assembled context and multi-turn history via Gateway
+            gw_res = gateway.execute(
+                GenerationGatewayRequest(
+                    query=query,
+                    mode="grounded_rag",
+                    evidence_bundle=bundle,
+                    history=list(self.history),
+                    stream=True,
+                    render_live=True,
+                )
             )
+            response = gw_res.response
 
             self.last_response = response
 
@@ -339,7 +368,10 @@ class ReplSession:
                 self.history.append({"role": "assistant", "content": response.answer})
             else:
                 self.history.append(
-                    {"role": "assistant", "content": "[Ungrounded response flagged by Output Guard]"}
+                    {
+                        "role": "assistant",
+                        "content": "[Ungrounded response flagged by Output Guard]",
+                    }
                 )
 
             # Render footnotes
@@ -368,7 +400,11 @@ class ReplSession:
             self.console.print("\n[dim]Query interrupted.[/dim]")
         except Exception as e:
             error_str = str(e)
-            if "Connection" in error_str or "resolution" in error_str or "api.groq.com" in error_str:
+            if (
+                "Connection" in error_str
+                or "resolution" in error_str
+                or "api.groq.com" in error_str
+            ):
                 self.console.print(
                     "\n[bold yellow]Provider Notice:[/bold yellow] [red]Unable to reach generation API endpoint (offline or network restriction).[/red]\n"
                     f"[dim]Retrieved {len(self.last_candidates)} source candidates successfully. Type [bold cyan]/sources[/bold cyan] to inspect source list.[/dim]"

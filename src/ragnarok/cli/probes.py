@@ -32,7 +32,9 @@ console = Console()
 
 @test_app.command(name="parse")
 def probe_parse(
-    file: Path = typer.Argument(..., help="Path to a document file to parse with PyMuPDF / text parser."),
+    file: Path = typer.Argument(
+        ..., help="Path to a document file to parse with PyMuPDF / text parser."
+    ),
 ) -> None:
     """Probe: Execute layout parser on a file and display extracted Markdown structure in memory."""
     console.rule("[bold cyan]Document Parser Probe[/bold cyan]")
@@ -634,7 +636,9 @@ def probe_pii(
         changes_detected = text != redacted
         if changes_detected:
             types_str = f" ({', '.join(detected_types)})" if detected_types else ""
-            console.print(f"[bold yellow]⚠ Sensitive patterns detected and redacted{types_str}[/bold yellow]")
+            console.print(
+                f"[bold yellow]⚠ Sensitive patterns detected and redacted{types_str}[/bold yellow]"
+            )
         else:
             console.print("[green]✓[/green] No sensitive patterns detected in input")
 
@@ -794,13 +798,13 @@ def probe_screening(
         matched_children=[MatchedChildReference(chunk_id=uuid4(), rank=2, score=0.88)],
     )
 
-    console.print(f"[bold]Evaluating 2 Candidate Evidence Chunks:[/bold]")
+    console.print("[bold]Evaluating 2 Candidate Evidence Chunks:[/bold]")
     console.print(f"  [cyan]Candidate 1 (Clean):[/cyan] {clean_text[:60]}...")
     console.print(f"  [red]Candidate 2 (Adversarial):[/red] {toxic_text[:60]}...\n")
 
     safe_parents, report = guard.screen_parents([p1, p2])
 
-    console.print(f"[bold]Screening Result:[/bold]")
+    console.print("[bold]Screening Result:[/bold]")
     console.print(f"  Total Candidates: [bold]{report.total_candidates}[/bold]")
     console.print(f"  Safe Surviving:   [bold green]{report.safe_candidates}[/bold green]")
     console.print(f"  Dropped Malicious:[bold red]{report.dropped_candidates}[/bold red]")
@@ -813,4 +817,3 @@ def probe_screening(
         )
     else:
         console.print("[bold red]✗ Warning: Malicious chunk was not dropped.[/bold red]")
-

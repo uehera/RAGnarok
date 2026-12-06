@@ -201,7 +201,9 @@ def render_stats_dashboard(
         f"• Ingestion Jobs Completed   : {db_stats.get('jobs_completed', 0)} "
         f"({db_stats.get('jobs_failed', 0)} Failed)\n"
     )
-    pg_panel = Panel(pg_text, title="[bold cyan]Relational Store (DuckDB)[/bold cyan]", border_style="cyan")
+    pg_panel = Panel(
+        pg_text, title="[bold cyan]Relational Store (DuckDB)[/bold cyan]", border_style="cyan"
+    )
 
     # Index stats panel
     idx_text = Text()
