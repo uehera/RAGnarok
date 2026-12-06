@@ -10,9 +10,9 @@
 [![FastEmbed](https://img.shields.io/badge/FastEmbed-ONNX%20Embeddings-2BA02C?style=for-the-badge)](https://github.com/qdrant/fastembed)
 [![FastAPI](https://img.shields.io/badge/FastAPI-API%20Gateway-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 <br/>
-[![Tests](https://img.shields.io/badge/Test%20Suite-15%20Passing-success?style=for-the-badge&logo=pytest&logoColor=white)](tests/)
-[![Formal Evals](https://img.shields.io/badge/BEIR%20SciFact-nDCG%200.7332%20%7C%20Recall%2085.1%25-brightgreen?style=for-the-badge&logo=speedtest&logoColor=white)](notes/report/comprehensive_evaluation_report.md)
-[![Native Guardrails](https://img.shields.io/badge/Native%20Guardrails-ADR%20100%25%20%7C%20DCR%200.00%25-blueviolet?style=for-the-badge&logo=shield&logoColor=white)](notes/report/native_guardrails.md)
+[![Tests](https://img.shields.io/badge/Test%20Suite-259%20Tests-success?style=for-the-badge&logo=pytest&logoColor=white)](tests/)
+[![Formal Evals](https://img.shields.io/badge/BEIR%20SciFact-nDCG%200.7332%20%7C%20Recall%2085.1%25-brightgreen?style=for-the-badge&logo=speedtest&logoColor=white)](../dev/archive/report/comprehensive_evaluation_report.md)
+[![Native Guardrails](https://img.shields.io/badge/Native%20Guardrails-ADR%20100%25%20%7C%20DCR%200.00%25-blueviolet?style=for-the-badge&logo=shield&logoColor=white)](../dev/archive/report/native_guardrails.md)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -29,7 +29,7 @@
 
 ## ⚡ Core Architectural Capabilities
 
-* 🧩 **Hierarchical Parent-Child Chunking**: Indexes small **child chunks** (512 tokens, 64 token overlap) in search indexes to preserve semantic density. Upon retrieval, queries dynamically expand to contiguous **parent windows** in embedded DuckDB, eliminating sentence clipping and yielding a **+4.42% recall gain** on multi-hop reasoning.
+* 🧩 **Hierarchical Parent-Child Chunking**: Indexes small **child chunks** (500 tokens, 50 token overlap) in search indexes to preserve semantic density. Upon retrieval, queries dynamically expand to contiguous **parent windows** (2,000 tokens) in embedded DuckDB, eliminating sentence clipping.
 * ⚡ **Dual-Engine Hybrid Retrieval & Pareto Optimum**: Executes **BM25s** (0.45ms sparse lexical search) and **TurboVec** (37.3ms 384-d dense vector search via FastEmbed ONNX) concurrently, fused via **Reciprocal Rank Fusion (RRF $k=60$)** in **37.84 ms**. Pareto frontier analysis proves Hybrid RRF achieves peak retrieval accuracy (0.7332 nDCG@10) without entering the 2.5-second Cross-Encoder compute cliff.
 * 🛡️ **Multi-Surface Deterministic Guardrails**:
   * **Surface 1 (Input Gateway)**: Sub-millisecond recursive de-obfuscation, Shannon entropy analysis, and heuristic regex firewall ($< 1.0\text{ ms}$, $100\%$ injection refusal).
@@ -52,7 +52,7 @@
 > * **Peer-Reviewed Benchmarks:** Transitioned from synthetic 20-case evals to **5 formal academic benchmark suites** (SciFact, NFCorpus, RGB, BIPIA, MultiHop-RAG) totaling over 1,000 queries.
 > * **Modern Presentation Tier:** Expanded from CLI-only to a **Viewport-Locked Web SPA** with real-time SSE streaming, interactive Evidence Drawer, and Architecture Studio.
 > 
-> 📖 For full comparative tables, architectural rationale, and upgrade instructions, see the [Developer Migration Guide](notes/developer/migration.md).
+> 📖 For full comparative tables, architectural rationale, and upgrade instructions, see the [Developer Migration Guide](../dev/archive/developer/migration.md).
 
 ---
 
@@ -72,7 +72,7 @@ flowchart TD
         PARSE --> GUARD{"Surface 2: Document Security Guard<br>(BIPIA Trojan Detection)"}
         GUARD -- "Trojan Detected" --> QUAR["data/quarantine/<br>+ Forensic JSON Audit Sidecar (DCR = 0.00%)"]
         GUARD -- "Clean Document" --> DEDUP{"SHA-256 Deduplication"}
-        DEDUP -- "New Content" --> CHUNK["Hierarchical Chunker (512 child / 64 overlap)"]
+        DEDUP -- "New Content" --> CHUNK["Hierarchical Chunker (500 child / 50 overlap)"]
         CHUNK --> DUCKDB[("DuckDB Relational Vault<br>(Parent Sections & Lineage)")]
         CHUNK --> BM25_IDX[("BM25s Lexical Index<br>(Sparse Vocabulary Array)")]
         CHUNK --> TVEC_IDX[("TurboVec Dense Index<br>(384-d FastEmbed ONNX)")]
@@ -115,7 +115,7 @@ RAGnarok was evaluated across five peer-reviewed benchmark datasets to certify r
 | **Microsoft BIPIA** *(100 attack & control docs)* | Indirect Prompt Injection (IPI) | **Attack Detection (ADR)**<br>Database Contamination | $\ge 95.0\%$<br>$\mathbf{0.00\%}$ | **100.0%**<br>**0.00% DCR** | 🟢 **CERTIFIED** |
 | **MultiHop-RAG** *(200 multi-constraint queries)* | Multi-Document Reasoning | **Joint Recall@10**<br>Window Expansion Gain | $\ge 50.0\%$<br>$\ge +3.0\%$ | **58.0%** (±7.93%)<br>**+4.42%** | 🟢 **CERTIFIED** |
 
-*Complete empirical figures, Pareto scatter plots, precision-recall curves, and confidence intervals are detailed in [notes/report/comprehensive_evaluation_report.md](notes/report/comprehensive_evaluation_report.md).*
+*Complete empirical figures, Pareto scatter plots, precision-recall curves, and confidence intervals are detailed in [comprehensive_evaluation_report.md](../dev/archive/report/comprehensive_evaluation_report.md).*
 
 ---
 
@@ -164,7 +164,7 @@ uv run rag doctor
 
 ### 6. Ingest Sample Documentation
 ```bash
-uv run rag ingest ./docs/dataset/
+uv run rag ingest ./corpora/clean/
 ```
 
 ### 7. Launch Web UI Dashboard
@@ -210,34 +210,34 @@ uv run rag query "How does DuckDB parent expansion work?" --waterfall
 
 ## 📖 Documentation Portal
 
-Comprehensive architectural, operational, and research documentation is available in [`notes/`](notes/):
+Comprehensive architectural, operational, and research documentation is archived under [`../dev/archive/`](../dev/archive/) and [`../dev/RAES/`](../dev/RAES/).
 
-### 🏛️ Architecture Blueprints (`notes/arc/`)
-* [00_architecture_overview.md](notes/arc/00_architecture_overview.md) — Master topology, decoupled pipelines, and end-to-end SLA budgets.
-* [01_ingestion_and_quarantine.md](notes/arc/01_ingestion_and_quarantine.md) — Document parsing, SHA-256 deduplication, and zero-contamination quarantine.
-* [02_hierarchical_chunking.md](notes/arc/02_hierarchical_chunking.md) — Decoupled parent-child granularity and AST preservation.
-* [03_storage_and_indexing.md](notes/arc/03_storage_and_indexing.md) — The Storage Triad: DuckDB vault, BM25s, TurboVec, and 259ms incremental sync.
-* [04_input_guardrail_gateway.md](notes/arc/04_input_guardrail_gateway.md) — Sub-millisecond pre-retrieval firewall, Shannon entropy, and Self-RAG routing.
-* [05_hybrid_retrieval_and_reranking.md](notes/arc/05_hybrid_retrieval_and_reranking.md) — Parallel search fanout, RRF $k=60$, and Pareto frontier analysis.
-* [06_context_assembly_and_expansion.md](notes/arc/06_context_assembly_and_expansion.md) — DuckDB sibling window expansion (+4.42% MultiHop recall) and perimeter ordering.
-* [07_generation_and_stream_sanitization.md](notes/arc/07_generation_and_stream_sanitization.md) — Sliding-window ($W=35$) real-time streaming credential redaction ($\text{SLR}=0.00\%$).
-* [08_grounding_and_citation_integrity.md](notes/arc/08_grounding_and_citation_integrity.md) — 1:1 citation binding, 0.00% ghost citation rate, and 98% refusal directive.
+### 🏛️ Architecture Blueprints (`../dev/archive/arc/`)
+* [00_architecture_overview.md](../dev/archive/arc/00_architecture_overview.md) — Master topology, decoupled pipelines, and end-to-end SLA budgets.
+* [01_ingestion_and_quarantine.md](../dev/archive/arc/01_ingestion_and_quarantine.md) — Document parsing, SHA-256 deduplication, and zero-contamination quarantine.
+* [02_hierarchical_chunking.md](../dev/archive/arc/02_hierarchical_chunking.md) — Decoupled parent-child granularity and AST preservation.
+* [03_storage_and_indexing.md](../dev/archive/arc/03_storage_and_indexing.md) — The Storage Triad: DuckDB vault, BM25s, TurboVec, and 259ms incremental sync.
+* [04_input_guardrail_gateway.md](../dev/archive/arc/04_input_guardrail_gateway.md) — Sub-millisecond pre-retrieval firewall, Shannon entropy, and Self-RAG routing.
+* [05_hybrid_retrieval_and_reranking.md](../dev/archive/arc/05_hybrid_retrieval_and_reranking.md) — Parallel search fanout, RRF $k=60$, and Pareto frontier analysis.
+* [06_context_assembly_and_expansion.md](../dev/archive/arc/06_context_assembly_and_expansion.md) — DuckDB sibling window expansion and perimeter ordering.
+* [07_generation_and_stream_sanitization.md](../dev/archive/arc/07_generation_and_stream_sanitization.md) — Sliding-window ($W=35$) real-time streaming credential redaction ($\text{SLR}=0.00\%$).
+* [08_grounding_and_citation_integrity.md](../dev/archive/arc/08_grounding_and_citation_integrity.md) — 1:1 citation binding, 0.00% ghost citation rate, and 98% refusal directive.
 
-### 💻 Developer Operations & Testing (`notes/developer/`)
-* [setup.md](notes/developer/setup.md) — Step-by-step cross-platform setup guide for WSL2 Ubuntu & Windows Native.
-* [migration.md](notes/developer/migration.md) — Comprehensive v0.1.0 → v1.0.0 evolution, stack migration, and upgrade guide.
-* [terminal_commands.md](notes/developer/terminal_commands.md) — Complete standalone CLI command matrix, options, and probes.
-* [rag_chat.md](notes/developer/rag_chat.md) — Conversational interface guide (Terminal `rag chat` and Web UI Chat).
-* [rag_dev.md](notes/developer/rag_dev.md) — Developer workspace deck guide, in-shell ingestion, and latency waterfalls.
-* [experimentation.md](notes/developer/experimentation.md) — Adversarial query test vectors across terminal, chat, and dev environments.
+### 💻 Developer Operations & Testing (`../dev/archive/developer/`)
+* [setup.md](../dev/archive/developer/setup.md) — Step-by-step cross-platform setup guide for WSL2 Ubuntu & Windows Native.
+* [migration.md](../dev/archive/developer/migration.md) — Comprehensive v0.1.0 → v1.0.0 evolution, stack migration, and upgrade guide.
+* [terminal_commands.md](../dev/archive/developer/terminal_commands.md) — Complete standalone CLI command matrix, options, and probes.
+* [rag_chat.md](../dev/archive/developer/rag_chat.md) — Conversational interface guide (Terminal `rag chat` and Web UI Chat).
+* [rag_dev.md](../dev/archive/developer/rag_dev.md) — Developer workspace deck guide, in-shell ingestion, and latency waterfalls.
+* [experimentation.md](../dev/archive/developer/experimentation.md) — Adversarial query test vectors across terminal, chat, and dev environments.
 
-### 📊 Research Reports & Benchmarks (`notes/report/`)
-* [comprehensive_evaluation_report.md](notes/report/comprehensive_evaluation_report.md) — Master publication-grade empirical report across 5 benchmarks.
-* [algorithm.md](notes/report/algorithm.md) — Formal $\LaTeX$ mathematical formulations, flowcharts, and pseudocode for all 6 native algorithms.
-* [context_screening_and_evaluation.md](notes/report/context_screening_and_evaluation.md) — Security-Aware Context Screening & Evidence Selection thematic specification.
-* [native_guardrails.md](notes/report/native_guardrails.md) — Defense-in-depth security matrices, threat models, and latency SLAs.
-* [papers.md](notes/report/papers.md) — Literature review mapping RAGnarok against 21 foundational academic papers.
-* [stack.md](notes/report/stack.md) — Technology stack matrix detailing all frameworks, runtime engines, and frontend libraries.
+### 📊 Research Reports & Benchmarks (`../dev/archive/report/`)
+* [comprehensive_evaluation_report.md](../dev/archive/report/comprehensive_evaluation_report.md) — Master publication-grade empirical report across 5 benchmarks.
+* [algorithm.md](../dev/archive/report/algorithm.md) — Formal $\LaTeX$ mathematical formulations, flowcharts, and pseudocode for all 6 native algorithms.
+* [context_screening_and_evaluation.md](../dev/archive/report/context_screening_and_evaluation.md) — Security-Aware Context Screening & Evidence Selection thematic specification.
+* [native_guardrails.md](../dev/archive/report/native_guardrails.md) — Defense-in-depth security matrices, threat models, and latency SLAs.
+* [papers.md](../dev/archive/report/papers.md) — Literature review mapping RAGnarok against foundational academic papers.
+* [stack.md](../dev/archive/report/stack.md) — Technology stack matrix detailing all frameworks, runtime engines, and frontend libraries.
 
 ---
 
@@ -247,8 +247,8 @@ Comprehensive architectural, operational, and research documentation is availabl
 # Run unit and integration test suite
 uv run pytest tests/test_api.py -v
 
-# Run adversarial security and injection battle tests
-uv run pytest tests/battle/test_adversarial.py -v
+# Run adversarial chaos and battle tests
+uv run pytest tests/battle/test_chaos.py -v
 
 # Run formal RAGAS golden dataset evaluation
 uv run pytest tests/evals/test_ragas.py -v
