@@ -20,12 +20,20 @@ try:
     import litellm
 
     litellm.suppress_debug_info = True
-    litellm.set_verbose = False
+    litellm.set_verbose = False  # pyright: ignore[reportPrivateImportUsage]
 except Exception:
     pass
 
-from pydantic import AliasChoices, BaseModel, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_repo_path(path: Path | str) -> Path:
+    """Resolve a repository-relative path against the RAGnarok root regardless of CWD."""
+    p = Path(path)
+    return p if p.is_absolute() else (_REPO_ROOT / p)
 
 
 class EnvSecrets(BaseSettings):
@@ -57,7 +65,9 @@ class EnvSecrets(BaseSettings):
         """Sanitizes PostgreSQL or remote database URIs to default local DuckDB storage path."""
         if self.custom_db_path:
             return self.custom_db_path
-        if self.database_url.startswith("postgresql://") or self.database_url.startswith("postgres://"):
+        if self.database_url.startswith("postgresql://") or self.database_url.startswith(
+            "postgres://"
+        ):
             return "data/db/ragnarok.duckdb"
         return self.database_url
 
@@ -70,6 +80,11 @@ class EnvSecrets(BaseSettings):
     )
     vllm_api_base: str | None = Field(
         default="http://localhost:8000/v1", description="vLLM API base URL"
+    )
+    ragnarok_api_key: SecretStr | None = Field(
+        default=None,
+        description="Optional API key for FastAPI endpoint authentication",
+        validation_alias=AliasChoices("ragnarok_api_key", "RAGNAROK_API_KEY"),
     )
 
 
@@ -188,8 +203,10 @@ class GuardrailsConfig(BaseModel):
     )
     quarantine_directory: Path = Field(default_factory=lambda: Path("data/quarantine"))
     enable_context_screening: bool = Field(default=True)
-    context_screening_action: Literal["drop", "quarantine", "sanitize"] = Field(
-        default="drop"
+    context_screening_action: Literal["drop", "quarantine", "sanitize"] = Field(default="drop")
+    fail_closed: bool = Field(
+        default=False,
+        description="If True, Tier 2/Layer 2 classifier errors or timeouts fail closed instead of open.",
     )
     model: str = Field(default="groq/qwen/qwen3.8-27b")
     timeout_seconds: float = Field(default=2.0, ge=0.1)
@@ -234,6 +251,23 @@ class GenerationConfig(BaseModel):
     citations: GenerationCitationsConfig = Field(default_factory=GenerationCitationsConfig)
 
 
+class ApiConfig(BaseModel):
+    cors_allow_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:8000", "http://127.0.0.1:8000"]
+    )
+    require_auth: bool = Field(default=False)
+
+
+class RaesConfig(BaseModel):
+    enabled: bool = Field(default=True)
+    max_pra_risk: float = Field(default=0.85, ge=0.0, le=1.0)
+    max_ira_risk: float = Field(default=0.50, ge=0.0, le=1.0)
+    max_inra_risk: float = Field(default=0.50, ge=0.0, le=1.0)
+    escalate_uncertainty_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    min_claim_coverage: float = Field(default=0.25, ge=0.0, le=1.0)
+    preserve_conflicts: bool = Field(default=True)
+
+
 class CliConfig(BaseModel):
     theme: str = Field(default="dark")
     show_waterfall: bool = Field(default=True)
@@ -262,6 +296,8 @@ class AppConfig(BaseModel):
     guardrails: GuardrailsConfig = Field(default_factory=GuardrailsConfig)
     evals: EvalsConfig = Field(default_factory=EvalsConfig)
     generation: GenerationConfig = Field(default_factory=GenerationConfig)
+    raes: RaesConfig = Field(default_factory=RaesConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
     cli: CliConfig = Field(default_factory=CliConfig)
     secrets: EnvSecrets = Field(default_factory=EnvSecrets)
 
@@ -291,7 +327,8 @@ def load_config(
         if not resolved_config_path.exists():
             raise FileNotFoundError(f"Configuration file not found at: {resolved_config_path}")
     else:
-        resolved_config_path = Path("config.toml")
+        cwd_config = Path("config.toml")
+        resolved_config_path = cwd_config if cwd_config.exists() else (_REPO_ROOT / "config.toml")
 
     toml_dict: dict[str, Any] = {}
     if resolved_config_path.exists():

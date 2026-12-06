@@ -12,7 +12,7 @@ timeout_seconds = 30.0
 staging_directory = "data/staging"
 raw_directory = "data/raw"
 parsed_directory = "data/parsed"
-supported_formats = [".pdf", ".docx", ".md", ".txt"]
+supported_formats = [".pdf", ".md", ".txt"]
 batch_size = 50
 
 [ingestion.deduplication]
@@ -35,13 +35,6 @@ size_counter = "transformers.AutoTokenizer"
 fallback_counter = "tiktoken"
 max_input_tokens = 8192
 
-[embedding]
-provider = "fastembed"
-model = "BAAI/bge-small-en-v1.5"
-vector_dimension = 384
-batch_size = 100
-similarity_metric = "cosine"
-
 [dense_retrieval]
 provider = "fastembed"
 model = "BAAI/bge-small-en-v1.5"
@@ -57,12 +50,6 @@ stemming_enabled = true
 
 [hybrid_retrieval]
 k = 60
-
-[hybrid_retrieval.reranker]
-enabled = true
-model = "ms-marco-MiniLM-L-12-v2"
-top_n = 15
-top_k = 10
 
 [reranking]
 enabled = true

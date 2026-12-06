@@ -1,17 +1,14 @@
 [project]
 name = "ragnarok"
-version = "0.1.0"
+version = "1.0.0"
 description = "High-performance local RAG system with parent-child chunking, hybrid retrieval, and native guardrails."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     # Document Parsing & Text Processing
-    "docling>=2.0.0",
     "langchain-text-splitters>=0.2.0",
     "transformers>=4.40.0",
     "tiktoken>=0.7.0",
-    # Relational Metadata & Storage
-    "psycopg[binary]>=3.1.18",
     # Retrieval & Indexing
     "bm25s[core]>=0.1.10",
     "turbovec>=0.1.0",
@@ -31,11 +28,13 @@ dependencies = [
     "duckdb>=2.0.0",
     "fastembed>=0.9.1",
     "pymupdf>=2.1",
+    "pymupdf4llm>=2.1",
     "ragas>=0.4.4",
     "flashrank>=0.2.10",
     "fastapi>=0.165.0",
     "uvicorn>=0.54.0",
     "python-multipart>=0.0.34",
+    "groq>=1.7.0",
 ]
 
 [project.scripts]
@@ -52,6 +51,7 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "ruff>=0.4.0",
     "pyright>=1.1.360",
+    "ty>=1.2.0",
 ]
 
 [tool.ruff]
@@ -64,10 +64,13 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/ragnarok/cli/*" = ["B008"]
+"src/ragnarok/api/*" = ["B008"]
 
 [tool.pyright]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
 include = ["src", "tests"]
 
 [tool.pytest.ini_options]

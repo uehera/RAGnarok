@@ -35,8 +35,14 @@ jobs:
       - name: Lint Verification (Ruff)
         run: uv run ruff check .
 
+      - name: Format Verification (Ruff)
+        run: uv run ruff format --check .
+
       - name: Static Type Analysis (Pyright)
-        run: uv run pyright
+        run: uv run pyright src
+
+      - name: Fast Type Check (Astral ty)
+        run: uv run ty check
 
   test-and-eval:
     name: Continuous Evaluation & Battle Testing
@@ -44,7 +50,7 @@ jobs:
     needs: lint-and-typecheck
 
     env:
-      RAGNAROK_DB_PATH: data/ragnarok.duckdb
+      RAGNAROK_DB_PATH: data/db/ragnarok.duckdb
       DEEPEVAL_TELEMETRY_OPT_OUT: "Y"
 
     steps:
