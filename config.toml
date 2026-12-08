@@ -127,3 +127,8 @@ show_provenance = true
 theme = "dark"
 show_waterfall = true
 show_provenance = true
+
+[raes]
+enabled = true
+security_mode = "normal"
+allow_fallback_on_error = false

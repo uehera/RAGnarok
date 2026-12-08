@@ -52,6 +52,8 @@ dev = [
     "ruff>=0.4.0",
     "pyright>=1.1.360",
     "ty>=1.2.0",
+    "onnx>=1.23.2",
+    "playwright>=1.65.3",
 ]
 
 [tool.ruff]
