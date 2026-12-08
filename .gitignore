@@ -29,7 +29,7 @@ venv.bak/
 *.duckdb.wal
 *.duckdb.tmp
 
-# Runtime data & search indexes (Never commit - generated via scripts/verify_setup.py)
+# Runtime data & search indexes (Never commit - generated via scripts/setup/verify_setup.py)
 data/
 /data/
 data/**
@@ -59,7 +59,7 @@ htmlcov/
 .mypy_cache/
 coverage.xml
 
-# Editor & OS artifacts
+# Editor, OS & temporary backup artifacts
 .DS_Store
 Thumbs.db
 .idea/
@@ -67,9 +67,15 @@ Thumbs.db
 *.swp
 *.swo
 *~
+*.bak
+*.tmp
+*.zip
 
-# Developer & agent logs/workspace
+# Developer, agent & local caches
 .agents/
+.claude/
+.gemini/
+.cache/
 dev/
 *.log
 logs/
