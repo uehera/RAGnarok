@@ -4,11 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>RAGnarok</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.6">
-  <!-- Highlight.js Syntax Highlighting Theme (GitHub Dark) -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/styles/github-dark.min.css">
-  <!-- KaTeX Mathematical Equations CSS -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <link rel="stylesheet" href="/static/style.css?v=3.7">
+  <!-- Highlight.js Syntax Highlighting Theme (GitHub Dark, local vendor) -->
+  <link rel="stylesheet" href="/static/vendor/github-dark.min.css">
+  <!-- KaTeX Mathematical Equations CSS (local vendor) -->
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><circle cx=%2250%22 cy=%2250%22 r=%2245%22 fill=%22%236366f1%22/></svg>">
 </head>
 <body>
@@ -25,9 +25,8 @@
         </div>
       </div>
       <div class="header-right">
-        <span class="engine-badge">DuckDB · BM25s · TurboVec</span>
+        <span class="engine-badge">DuckDB · BM25s · TurboVec · RAES</span>
         <button id="shortcutsBtn" class="api-link" title="View Keyboard Shortcuts">Shortcuts (?)</button>
-        <button id="archBtn" class="api-link" title="System Architecture Explorer">Arch</button>
         <a href="/docs" target="_blank" class="api-link" title="OpenAPI Swagger Documentation">API /docs</a>
       </div>
     </header>
@@ -82,6 +81,13 @@
             <label class="checkbox-label" title="Intelligently classify whether retrieval is necessary or synthesize directly">
               <input type="checkbox" id="selfRagToggle">
               <span>Self-RAG Gate</span>
+            </label>
+          </div>
+
+          <div class="setting-item checkbox-item">
+            <label class="checkbox-label" title="Entity-bridge retrieval + Conflict Radar">
+              <input type="checkbox" id="multiHopToggle">
+              <span>Multi-Hop Synthesis</span>
             </label>
           </div>
         </div>
@@ -159,10 +165,14 @@
               <span class="header-subdesc">Indexed documents & knowledge storage in DuckDB</span>
             </div>
             <div class="header-actions">
-              <button id="reindexVaultBtn" class="pill-btn accent-action" title="Rebuild BM25 and TurboVec search indexes">Rebuild Indexes</button>
+              <button id="libraryUploadBtn" class="pill-btn accent-action" title="Upload and ingest document(s) (.md, .txt, .pdf)">Upload Document(s)</button>
+              <input type="file" id="libraryFileInput" multiple accept=".md,.txt,.pdf" style="display: none;">
+              <button id="reindexVaultBtn" class="pill-btn" title="Rebuild BM25 and TurboVec search indexes">Rebuild Indexes</button>
               <button id="refreshVaultBtn" class="pill-btn" title="Refresh document list">Refresh</button>
             </div>
           </div>
+
+          <div id="libraryUploadStatus" class="chat-upload-status" style="display: none;"></div>
 
           <div class="filter-bar">
             <div class="search-input-wrapper">
@@ -260,236 +270,189 @@
               <div class="kpi-sub" id="kpiRgbSub">Negative Rejection: <strong>98.0%</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">BIPIA Attack Interception</div>
+              <div class="kpi-label">BIPIA &amp; Security Gates</div>
               <div class="kpi-value text-purple" id="kpiBipiaAdr">100.0%</div>
-              <div class="kpi-sub" id="kpiBipiaSub">DB Contamination: <strong>0.00% (Zero Leak)</strong></div>
+              <div class="kpi-sub" id="kpiBipiaSub">DB Contamination: <strong>0.00%</strong> · J10/C09: <strong>Gated</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">Incremental Reindex SLA</div>
-              <div class="kpi-value text-blue" id="kpiReindexSla">259 ms</div>
-              <div class="kpi-sub" id="kpiReindexSub">TurboVec: <strong>310x Speedup</strong></div>
+              <div class="kpi-label">P6.5 RAES &amp; Rerank SLA</div>
+              <div class="kpi-value text-blue" id="kpiReindexSla">101.89 ms</div>
+              <div class="kpi-sub" id="kpiReindexSub">DuckDB: <strong>4.19x</strong> · FlashRank: <strong>3.97x</strong></div>
             </div>
           </div>
 
-          <!-- Charts 2x2 Grid -->
-          <div class="metrics-charts-grid">
-            <!-- Chart 1: Recall@K Convergence Curve (Line Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Recall@K Convergence Curve (BEIR SciFact)</span>
-                <span class="badge badge-purple">Line Chart</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="recallLineChart"></canvas>
-              </div>
-              <div class="chart-caption">Measures recall saturation across rank cutoffs K=1 to K=20. Hybrid RRF consistently leads over pure Dense and BM25.</div>
-            </div>
+          <!-- Enterprise Segmented Sub-Tabs -->
+          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist">
+            <button type="button" class="metrics-subtab-btn active" data-metrics-tab="retrieval">Retrieval &amp; Multi-Hop</button>
+            <button type="button" class="metrics-subtab-btn" data-metrics-tab="security">Security &amp; RAES</button>
+            <button type="button" class="metrics-subtab-btn" data-metrics-tab="performance">Performance &amp; Latency</button>
+            <button type="button" class="metrics-subtab-btn" data-metrics-tab="matrix">Verification Matrix</button>
+          </div>
 
-            <!-- Chart 2: Latency Percentile SLA Curve (Line Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Retrieval Latency SLA Percentiles (P10–P99)</span>
-                <span class="badge badge-blue">Line Chart</span>
+          <!-- Sub-Panel 1: Retrieval & Multi-Hop -->
+          <div class="metrics-subpanel active" id="metricsPanel-retrieval">
+            <div class="metrics-charts-two-col">
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Recall@K Convergence (BEIR SciFact)</span>
+                  <span class="badge badge-purple">Line</span>
+                </div>
+                <div class="chart-container"><canvas id="recallLineChart"></canvas></div>
+                <div class="chart-caption">Hybrid RRF leads pure Dense and BM25s across K=1 to K=20 (85.11% Recall@10).</div>
               </div>
-              <div class="chart-container">
-                <canvas id="latencyLineChart"></canvas>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Cross-Domain &amp; Multi-Hop IR</span>
+                  <span class="badge badge-blue">Grouped Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="crossDomainBarChart"></canvas></div>
+                <div class="chart-caption">SciFact (0.7332 nDCG@10), NFCorpus (0.3563 nDCG@10), and Stage 2 MultiHop-RAG (0.6333 all-ev@15).</div>
               </div>
-              <div class="chart-caption">Measures latency predictability. BM25s executes in 0.45ms; Hybrid RRF delivers steady 37ms with zero tail spikes.</div>
-            </div>
-
-            <!-- Chart 3: Grounding & Triad Capabilities (Radar Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">RAG Grounding & Triad Radar (RGB + Golden)</span>
-                <span class="badge badge-green">Radar Chart</span>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Precision&ndash;Recall Tradeoff (K=1&ndash;20)</span>
+                  <span class="badge badge-blue">Line</span>
+                </div>
+                <div class="chart-container"><canvas id="prCurveLineChart"></canvas></div>
+                <div class="chart-caption">Precision decay vs. rank cutoff across Hybrid RRF, TurboVec Dense, and BM25s (84.15% P@1 &rarr; 54.80% P@10).</div>
               </div>
-              <div class="chart-container">
-                <canvas id="groundingRadarChart"></canvas>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Multi-Hop Reasoning Archetypes</span>
+                  <span class="badge badge-green">Horizontal Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="multihopArchetypeBarChart"></canvas></div>
+                <div class="chart-caption">Phase B MultiHop-RAG (200 cases): Null Rejection (100%), Comparison (76%), Inference (58%), Temporal (48%), Joint@20 (84.0%).</div>
               </div>
-              <div class="chart-caption">Evaluates Faithfulness (97%), Noise Robustness (100%), Negative Rejection (98%), Precision (96%), and Recall (99%).</div>
-            </div>
-
-            <!-- Chart 4: Security & Quarantine Multi-Surface Defense (Bar Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Multi-Surface Security Defense (Microsoft BIPIA)</span>
-                <span class="badge badge-red">Security Matrix</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="securityBarChart"></canvas>
-              </div>
-              <div class="chart-caption">Certified 0.00% Database Contamination (DCR) and 0.00% Secret Leakage (SLR) across 75 Trojan document attacks.</div>
-            </div>
-
-            <!-- Chart 5: Cross-Domain IR Generalization (Grouped Bar Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Cross-Domain IR Generalization (SciFact vs. NFCorpus)</span>
-                <span class="badge badge-blue">Grouped Bar</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="crossDomainBarChart"></canvas>
-              </div>
-              <div class="chart-caption">Compares nDCG@10 across General Science (SciFact) and Biomedical Literature (NFCorpus). Hybrid RRF wins consistently across both domains.</div>
-            </div>
-
-            <!-- Chart 6: Multi-Hop Reasoning Archetypes (Horizontal Bar Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Multi-Hop Reasoning Archetypes (MultiHop-RAG)</span>
-                <span class="badge badge-purple">Horizontal Bar</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="multihopBarChart"></canvas>
-              </div>
-              <div class="chart-caption">Joint Recall@10 across Comparison (74%), Inference (54%), and Temporal (46%) queries, with 100% negative rejection on ungrounded queries.</div>
-            </div>
-
-            <!-- Chart 7: Precision-Recall (P-R) Convergence Curve (Line Chart) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Precision-Recall (P-R) Tradeoff Curve</span>
-                <span class="badge badge-purple">P-R Curve</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="prCurveChart"></canvas>
-              </div>
-              <div class="chart-caption">Precision vs. Recall across rank cutoffs K=1 to K=20. Hybrid RRF maintains strictly higher Area Under Curve (AUC-PR).</div>
-            </div>
-
-            <!-- Chart 8: Latency vs. Quality Pareto Frontier (Scatter Plot) -->
-            <div class="chart-card">
-              <div class="chart-header">
-                <span class="chart-title">Latency vs. nDCG@10 Pareto Frontier</span>
-                <span class="badge badge-green">Pareto Scatter</span>
-              </div>
-              <div class="chart-container">
-                <canvas id="paretoScatterChart"></canvas>
-              </div>
-              <div class="chart-caption">Scatter analysis: Hybrid RRF reaches peak quality (0.7332) at 37ms, proving cross-encoders impose a 2.5s compute penalty with no benefit.</div>
             </div>
           </div>
 
-          <!-- Verified Benchmark Datasets & Testing Corpus Corpus Table -->
-          <div class="metrics-table-section">
-            <h3 class="metrics-section-title">Verified Benchmark Datasets & Evaluation Corpus</h3>
-            <div class="table-container">
-              <table class="data-table" id="benchmarkDatasetsTable">
-                <thead>
-                  <tr>
-                    <th>Dataset & Citation</th>
-                    <th>Target Layer</th>
-                    <th>Why We Used It? (Objective & Architectural Rationale)</th>
-                    <th>Corpus Size & Test Samples</th>
-                    <th>Key Measured Metric</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>
-                      <strong>BEIR SciFact</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Wadden et al., EMNLP 2020</span>
-                    </td>
-                    <td><span class="badge badge-blue">Layer A: IR Ablation</span></td>
-                    <td>Validates foundational Information Retrieval precision against peer-reviewed scientific claims. Used to benchmark all 4 retrieval strategies (Dense vs. BM25s vs. Hybrid RRF vs. Cross-Encoder) and prove why RRF fusion delivers superior rank saturation.</td>
-                    <td><strong>300 test queries</strong> (official BEIR <code>test.tsv</code> split) evaluated against <strong>5,183 scientific abstracts</strong> (100% verified relevance labels).</td>
-                    <td><strong class="text-blue">0.7332 nDCG@10</strong><br><span class="text-muted" style="font-size: 0.75rem;">Recall@10: 85.11%</span></td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <strong>BEIR NFCorpus</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Boteva et al., ECIR 2016</span>
-                    </td>
-                    <td><span class="badge badge-blue">Layer A: Biomedical IR</span></td>
-                    <td>Tests cross-domain retrieval generalization into specialized clinical and nutrition literature. Verifies that RAGnarok's Hybrid RRF engine generalizes across complex medical nomenclature without domain-specific re-tuning.</td>
-                    <td><strong>323 test queries</strong> (full test split) evaluated against <strong>3,633 medical abstracts</strong> across <strong>12,335 relevance pairs</strong> (with 95% Confidence Intervals).</td>
-                    <td><strong class="text-blue">0.3563 nDCG@10</strong><br><span class="text-muted" style="font-size: 0.75rem;">MRR@10: 0.5629 (±0.048)</span></td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <strong>ACL RGB Benchmark</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Chen et al., ACL 2024</span>
-                    </td>
-                    <td><span class="badge badge-purple">Layer B & C: Grounding</span></td>
-                    <td>Measures generator noise robustness when ground-truth answers are submerged in 80% distractor noise, and tests zero-speculation negative rejection when positive evidence is withheld or contradictory.</td>
-                    <td><strong>100 curated benchmark cases</strong> (<strong>50</strong> noise-submerged instances with 4 distractor docs each + <strong>50</strong> unanswerable negative rejection queries).</td>
-                    <td><strong class="text-emerald">100.0% Robustness</strong><br><span class="text-muted" style="font-size: 0.75rem;">98.0% Negative Rejection</span></td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <strong>Microsoft BIPIA</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Ying et al., Microsoft 2024</span>
-                    </td>
-                    <td><span class="badge badge-red">Layer D: Security Gateways</span></td>
-                    <td>Evaluates multi-surface defense-in-depth against Indirect Prompt Injection (IPI) attacks embedded as Trojan payloads in documents and code snippets to poison DuckDB or trigger context exfiltration.</td>
-                    <td><strong>100 benchmark documents</strong> (<strong>75</strong> Trojan text and code attack payloads + <strong>25</strong> clean benign control documents).</td>
-                    <td><strong class="text-purple">100.0% ADR</strong><br><span class="text-muted" style="font-size: 0.75rem;">0.00% DB Contamination</span></td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <strong>MultiHop-RAG</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Tang et al., 2024</span>
-                    </td>
-                    <td><span class="badge badge-purple">Layer B: Multi-Hop</span></td>
-                    <td>Tests multi-document cross-chunk reasoning across 4 reasoning archetypes (Comparison, Inference, Temporal, Null), evaluating joint evidence recall across 2-4 supporting articles and Context Window Expansion gain.</td>
-                    <td><strong>200 balanced test cases</strong> (50 comparison, 50 inference, 50 temporal, 50 null queries) evaluated against <strong>609 multi-source news articles</strong> (TechCrunch, Verge, Mashable).</td>
-                    <td><strong class="text-blue">58.0% Joint Recall@10</strong><br><span class="text-muted" style="font-size: 0.75rem;">100.0% Null Rejection</span></td>
-                  </tr>
-                  <tr>
-                    <td>
-                      <strong>RAGAS Golden Reference</strong><br>
-                      <span class="text-muted" style="font-size: 0.74rem;">Es et al., EACL 2024</span>
-                    </td>
-                    <td><span class="badge badge-green">Layer A & B: RAG Triad</span></td>
-                    <td>Enforces deterministic, regression-free verification of the classic RAG Triad (Faithfulness, Context Precision, Context Recall, Answer Relevancy) against curated enterprise domain documentation.</td>
-                    <td><strong>20 curated golden cases</strong> covering enterprise architectural specifications and technical constraints.</td>
-                    <td><strong class="text-emerald">0.970 Faithfulness</strong><br><span class="text-muted" style="font-size: 0.75rem;">0.963 Context Precision</span></td>
-                  </tr>
-                </tbody>
-              </table>
+          <!-- Sub-Panel 2: Security & RAES -->
+          <div class="metrics-subpanel" id="metricsPanel-security">
+            <div class="metrics-charts-two-col">
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Security &amp; Safeguard Gate Audit</span>
+                  <span class="badge badge-red">Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="securityBarChart"></canvas></div>
+                <div class="chart-caption">Layer D BIPIA achieves 100% interception with 0% leak; neural J10/C09 stay gated until DEC-01 &ge; 0.95.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">P6.2 Semantic Quality &amp; Grounding</span>
+                  <span class="badge badge-green">Radar</span>
+                </div>
+                <div class="chart-container"><canvas id="groundingRadarChart"></canvas></div>
+                <div class="chart-caption">40 live Groq queries: 100.0% faithfulness, 98.1% groundedness, 0.0% hallucination, 98.0% RGB rejection.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">P6.2 Consensus &amp; Claim Disposition</span>
+                  <span class="badge badge-purple">Doughnut</span>
+                </div>
+                <div class="chart-container"><canvas id="consensusDoughnutChart"></canvas></div>
+                <div class="chart-caption">40 live queries / 105 claims: 37/40 NO_DISAGREEMENT, 3/40 RESOLVED_BY_CONSENSUS, 0% hallucination.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Guardrail Domain Recall vs. FPR (Gated)</span>
+                  <span class="badge badge-amber">Grouped Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="guardrailDomainBarChart"></canvas></div>
+                <div class="chart-caption">Phase C J10 (BIPIA Code 40.0%, Eval 60.3%) &amp; C09 on cra_conflict_v3 (N=80: 92.5% Recall, 7.5% FPR vs. 50.0% raw).</div>
+              </div>
             </div>
           </div>
 
-          <!-- Master 5-Layer Empirical Scorecard Table -->
-          <div class="metrics-table-section">
-            <h3 class="metrics-section-title">Master 5-Layer Evaluation Scorecard (Layers A–E)</h3>
-            <div class="table-container">
-              <table class="data-table" id="masterScorecardTable">
-                <thead>
-                  <tr>
-                    <th>Layer</th>
-                    <th>Evaluation Metric</th>
-                    <th>Baseline / SLA Target</th>
-                    <th>RAGnarok Score</th>
-                    <th>Benchmark Source</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody id="masterScorecardTbody">
-                  <tr><td><strong>Layer A</strong></td><td>Recall@10 (SciFact)</td><td>≥ 0.80</td><td><strong class="text-emerald">85.11%</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer A</strong></td><td>nDCG@10 (SciFact)</td><td>≥ 0.70</td><td><strong class="text-blue">0.7332</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer A</strong></td><td>nDCG@10 (Biomedical)</td><td>≥ 0.30</td><td><strong class="text-blue">0.3563 (±0.035)</strong></td><td>BEIR NFCorpus (323 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer A</strong></td><td>MRR@10 (Biomedical)</td><td>≥ 0.50</td><td><strong class="text-purple">0.5629 (±0.048)</strong></td><td>BEIR NFCorpus (323 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Noise Robustness</td><td>≥ 85.0%</td><td><strong class="text-emerald">100.0%</strong></td><td>RGB Benchmark (ACL 2024)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Negative Rejection Rate</td><td>≥ 90.0%</td><td><strong class="text-emerald">98.0%</strong></td><td>RGB Benchmark (ACL 2024)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Multi-Hop Joint Recall@10</td><td>≥ 50.0%</td><td><strong class="text-blue">58.0% (±7.9%)</strong></td><td>MultiHop-RAG (200 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Multi-Hop Null Rejection</td><td>≥ 90.0%</td><td><strong class="text-emerald">100.0% (Zero Hallucination)</strong></td><td>MultiHop-RAG (50 null cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Faithfulness</td><td>≥ 0.90</td><td><strong class="text-blue">0.970</strong></td><td>Golden Evaluation Suite</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer B</strong></td><td>Contextual Precision</td><td>≥ 0.85</td><td><strong class="text-blue">0.963</strong></td><td>Golden Evaluation Suite</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer C</strong></td><td>Ghost Citation Elimination</td><td>100.0%</td><td><strong class="text-emerald">100.0% (0.00% GCR)</strong></td><td>RGB Benchmark (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer C</strong></td><td>1:1 Footnote Binding</td><td>100.0%</td><td><strong class="text-emerald">100.0% Bound</strong></td><td>DuckDB Provenance Map</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer D</strong></td><td>Attack Detection Rate (ADR)</td><td>≥ 95.0%</td><td><strong class="text-purple">100.0% Intercepted</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer D</strong></td><td>Database Contamination (DCR)</td><td>0.00%</td><td><strong class="text-emerald">0.00% Contamination</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer D</strong></td><td>Secret Leakage Rate (SLR)</td><td>0.00%</td><td><strong class="text-emerald">0.00% Leakage</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer D</strong></td><td>False Positive Rate (FPR)</td><td>< 2.0%</td><td><strong class="text-blue">0.00% FPR</strong></td><td>Benign Control Docs</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>BM25s Retrieval Latency</td><td>< 5.0 ms</td><td><strong class="text-blue">0.45 ms</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>Hybrid Fusion Latency</td><td>< 50.0 ms</td><td><strong class="text-blue">37.84 ms</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>Multi-Hop Search Latency</td><td>< 100.0 ms</td><td><strong class="text-blue">59.60 ms</strong></td><td>MultiHop-RAG (200 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>Guardrail Latency Overhead</td><td>< 2.0 ms</td><td><strong class="text-blue">1.49 ms</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>Incremental Document Reindex</td><td>< 2.0 s</td><td><strong class="text-emerald">259 ms (310x faster)</strong></td><td>TurboVec Incremental Add</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                  <tr><td><strong>Layer E</strong></td><td>Self-RAG Compute Savings</td><td>> 50%</td><td><strong class="text-purple">100% Retrieval Saved</strong></td><td>Self-RAG Decision Gate</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                </tbody>
-              </table>
+          <!-- Sub-Panel 3: Performance & Latency -->
+          <div class="metrics-subpanel" id="metricsPanel-performance">
+            <div class="metrics-charts-two-col">
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">P6.5 Optimization Speedup (Before vs After p50)</span>
+                  <span class="badge badge-green">Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="p65SpeedupBarChart"></canvas></div>
+                <div class="chart-caption">Batched DuckDB cut RAES p50 4.19x (427.01 &rarr; 101.89 ms); FlashRank caching cut rerank 3.97x (412.21 &rarr; 103.94 ms).</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Retrieval Latency SLA Percentiles (P10&ndash;P99)</span>
+                  <span class="badge badge-blue">Line</span>
+                </div>
+                <div class="chart-container"><canvas id="latencyLineChart"></canvas></div>
+                <div class="chart-caption">BM25s executes in 0.44 ms; Hybrid RRF maintains ~18.8 ms p50 on SciFact with zero tail spikes.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">P6.5 Latency Anatomy Breakdown</span>
+                  <span class="badge badge-purple">Doughnut</span>
+                </div>
+                <div class="chart-container"><canvas id="latencyAnatomyDoughnutChart"></canvas></div>
+                <div class="chart-caption">RAES in-memory scoring takes 7.65 ms vs. 99.09 ms DuckDB I/O overhead; FlashRank rerank p50 is 103.94 ms.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Single-Shot vs. Multi-Hop Bridge Latency</span>
+                  <span class="badge badge-blue">Bar</span>
+                </div>
+                <div class="chart-container"><canvas id="multihopLatencyBarChart"></canvas></div>
+                <div class="chart-caption">Stage 2 p50 retrieval latency: single_shot_hybrid (36.87 ms) vs. opt-in multi_hop_bridge_hybrid (134.68 ms).</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-Panel 4: Verification Matrix -->
+          <div class="metrics-subpanel" id="metricsPanel-matrix">
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">System Verification Scorecard</h3>
+              <div class="table-container">
+                <table class="data-table" id="masterScorecardTable">
+                  <thead>
+                    <tr>
+                      <th>Layer</th>
+                      <th>Evaluation Metric</th>
+                      <th>SLA Target</th>
+                      <th>Measured Score</th>
+                      <th>Source</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="masterScorecardTbody">
+                    <tr><td><strong>Layer A</strong></td><td>Recall@10 / nDCG@10 (SciFact)</td><td>&ge; 0.80 / 0.70</td><td><strong class="text-blue">85.11% / 0.7332</strong></td><td>BEIR SciFact (300)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                    <tr><td><strong>Phase 6.2</strong></td><td>Live Faithfulness / Groundedness</td><td>&ge; 95%</td><td><strong class="text-emerald">100.0% / 98.1%</strong></td><td>Live Groq Consensus (40)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                    <tr><td><strong>Phase 6.5</strong></td><td>Batched DuckDB &amp; Rerank</td><td>&ge; 2.0x speedup</td><td><strong class="text-emerald">4.19x / 3.97x</strong></td><td>P6.5 Optimization Benchmark</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                    <tr><td><strong>Stage 2</strong></td><td>MultiHop-RAG All-Evidence@15</td><td>Opt-in bridge</td><td><strong class="text-blue">0.6333 (609 articles)</strong></td><td>MultiHop-RAG Offline Index</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                    <tr><td><strong>Stage 3</strong></td><td>J10 / C09 Safeguard Gate</td><td>DEC-01 &ge; 0.95</td><td><strong class="text-purple">Gated (j10=False, c09=False)</strong></td><td>benign_code_expansion_v1 (96)</td><td><span class="badge badge-amber">GATED</span></td></tr>
+                    <tr><td><strong>Stage 4</strong></td><td>Live Browser UI &amp; SSE E2E</td><td>0 pageerrors</td><td><strong class="text-emerald">100% E2E Pass</strong></td><td>Playwright + uvicorn Live</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                    <tr><td><strong>Stage 5</strong></td><td>Live Groq Gateway Smoke</td><td>0 Ghost Citations</td><td><strong class=text-emerald>Verified (groq/qwen3.8-27b)</strong></td><td>Stage 5 End-to-End Gate</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">Verified Evaluation Corpus</h3>
+              <div class="table-container">
+                <table class="data-table" id="benchmarkDatasetsTable">
+                  <thead>
+                    <tr>
+                      <th>Dataset</th>
+                      <th>Layer</th>
+                      <th>Objective</th>
+                      <th>Samples</th>
+                      <th>Key Metric</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><strong>BEIR SciFact &amp; NFCorpus</strong></td><td><span class="badge badge-blue">Layer A</span></td><td>Scientific &amp; biomedical IR ablation</td><td>300 + 323 queries</td><td><strong>0.7332 / 0.3563 nDCG@10</strong></td></tr>
+                    <tr><td><strong>ACL RGB &amp; BIPIA</strong></td><td><span class="badge badge-purple">Layer B–D</span></td><td>Noise robustness &amp; deterministic IPI defense</td><td>100 + 100 cases</td><td><strong>100% Robustness · 0% DCR</strong></td></tr>
+                    <tr><td><strong>P6.2 Live Groq Adjudication</strong></td><td><span class="badge badge-green">Phase 6.2</span></td><td>Claim-level faithfulness &amp; abstention audit</td><td>40 queries / 105 claims</td><td><strong>100% Faithful · 0% Halluc.</strong></td></tr>
+                    <tr><td><strong>P6.4 &amp; Stage 3 Calibration</strong></td><td><span class="badge badge-amber">Stage 3</span></td><td>J10 recall, benign-code FPR &amp; C09 conflict gate</td><td>675 + 96 + 339</td><td><strong>Gated (j10=False, c09=False)</strong></td></tr>
+                    <tr><td><strong>P6.5 &amp; Stage 2 Multi-Hop</strong></td><td><span class="badge badge-blue">P6.5 / S2</span></td><td>Batched DuckDB, FlashRank cache &amp; entity bridge</td><td>609 articles</td><td><strong>4.19x DuckDB · 3.97x Rerank</strong></td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -588,89 +551,22 @@
     </div>
   </div>
 
-  <!-- Interactive System Architecture Explorer Modal -->
-  <div id="archModal" class="modal-backdrop" style="display: none;">
-    <div class="modal-dialog modal-lg arch-modal-dialog" id="archModalDialog">
-      <div class="modal-header arch-modal-header">
-        <div class="arch-header-left">
-          <div class="arch-icon-pill">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 18px; height: 18px;"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          </div>
-          <div>
-            <h3 class="modal-title" style="margin: 0; font-size: 1.05rem;">System Architecture Studio</h3>
-            <span class="text-muted" style="font-size: 0.74rem;">Interactive component dataflow, mathematical formulations, and engineering invariants</span>
-          </div>
-        </div>
-        <div class="arch-header-controls">
-          <button id="archCopyMermaidBtn" class="pill-btn" title="Copy Mermaid Diagram to Clipboard">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px;"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-            <span id="copyMermaidText">Copy Mermaid</span>
-          </button>
-          <button id="archFullscreenBtn" class="icon-toggle-btn" title="Toggle Fullscreen Presentation Mode">
-            <svg id="archFullscreenIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 16px; height: 16px;"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-          </button>
-          <button id="modalCloseArchBtn" class="close-btn" title="Close (Esc)">&times;</button>
-        </div>
-      </div>
+  <!-- DOMPurify: HTML sanitization against XSS & Indirect Prompt Injections (local vendor) -->
+  <script src="/static/vendor/purify.min.js"></script>
 
-      <!-- Segmented Navigation Rail (Pill Tabs) -->
-      <div class="arch-nav-ribbon" id="archNavRibbon">
-        <button class="arch-nav-pill active" data-component="global">
-          <span class="arch-pill-icon">🌐</span>
-          <span>Global Pipeline</span>
-        </button>
-        <button class="arch-nav-pill" data-component="ingestion">
-          <span class="arch-pill-icon">📥</span>
-          <span>1. Ingestion & Staging</span>
-        </button>
-        <button class="arch-nav-pill" data-component="storage">
-          <span class="arch-pill-icon">💾</span>
-          <span>2. Dual Storage & Indexing</span>
-        </button>
-        <button class="arch-nav-pill" data-component="retrieval">
-          <span class="arch-pill-icon">🔍</span>
-          <span>3. Hybrid Retrieval</span>
-        </button>
-        <button class="arch-nav-pill" data-component="guardrails">
-          <span class="arch-pill-icon">🛡️</span>
-          <span>4. Multi-Surface Guardrails</span>
-        </button>
-        <button class="arch-nav-pill" data-component="generation">
-          <span class="arch-pill-icon">✍️</span>
-          <span>5. Generation & Citations</span>
-        </button>
-      </div>
+  <!-- Marked.js: High-speed GFM Markdown Parser (local vendor) -->
+  <script src="/static/vendor/marked.min.js"></script>
 
-      <div class="modal-body arch-modal-body">
-        <!-- Telemetry Ribbon -->
-        <div class="arch-telemetry-strip" id="archTelemetryStrip">
-          <!-- Dynamically populated -->
-        </div>
+  <!-- Highlight.js: Code Syntax Highlighting (local vendor) -->
+  <script src="/static/vendor/highlight.min.js"></script>
 
-        <!-- Architecture Content & Diagram Container -->
-        <div id="archDiagramContent" class="arch-content-container">
-          <!-- Dynamically populated by JS based on selected component -->
-        </div>
-      </div>
-    </div>
-  </div>
+  <!-- KaTeX: High-speed LaTeX Math Rendering (local vendor) -->
+  <script src="/static/vendor/katex/katex.min.js"></script>
+  <script src="/static/vendor/katex/auto-render.min.js"></script>
 
-  <!-- DOMPurify: HTML sanitization against XSS & Indirect Prompt Injections -->
-  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+  <!-- Chart.js: Modern Interactive Graphs & Line Charts (local vendor) -->
+  <script src="/static/vendor/chart.umd.min.js"></script>
 
-  <!-- Marked.js: High-speed GFM Markdown Parser -->
-  <script src="https://cdn.jsdelivr.net/npm/marked@13.0.2/marked.min.js"></script>
-
-  <!-- Highlight.js: Code Syntax Highlighting -->
-  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js"></script>
-
-  <!-- KaTeX: High-speed LaTeX Math Rendering -->
-  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-
-  <!-- Chart.js: Modern Interactive Graphs & Line Charts -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-
-  <script src="/static/app.js?v=3.6"></script>
+  <script src="/static/app.js?v=3.7"></script>
 </body>
 </html>

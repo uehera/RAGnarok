@@ -400,6 +400,7 @@ html, body {
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  animation: panelFadeIn 120ms ease-out;
 }
 
 .view-header {
@@ -2573,385 +2574,232 @@ kbd {
   }
 }
 
-/* =========================================================================
-   Interactive System Architecture Explorer Studio
-   ========================================================================= */
-.arch-modal-dialog {
-  max-width: 980px !important;
-  width: 94vw;
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.arch-modal-dialog.fullscreen {
-  max-width: 98vw !important;
-  width: 98vw;
-  height: 96vh;
-  max-height: 96vh;
-  border-radius: 8px;
-}
-
-.arch-modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1rem;
-  padding: 0.85rem 1.25rem;
-  border-bottom: 1px solid var(--border-card);
-  background-color: #ffffff;
-}
-
-.arch-header-left {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.arch-icon-pill {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  background-color: var(--accent-slate-light);
-  color: var(--accent-slate);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.arch-header-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-/* Segmented Pill Navigation Ribbon */
-.arch-nav-ribbon {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.6rem 1.25rem;
-  background-color: #f8fafc;
-  border-bottom: 1px solid var(--border-card);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.arch-nav-ribbon::-webkit-scrollbar {
-  display: none;
-}
-
-.arch-nav-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.4rem 0.85rem;
-  background-color: #ffffff;
+/* Item 5: Structured Evidence Column Status & Error Cards */
+.evidence-state-card {
+  background-color: var(--bg-card);
   border: 1px solid var(--border-card);
-  border-radius: var(--radius-pill);
-  color: var(--text-secondary);
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.15s ease;
-  user-select: none;
-}
-
-.arch-nav-pill:hover {
-  color: var(--text-primary);
-  border-color: var(--accent-slate);
-  background-color: var(--bg-card-hover);
-}
-
-.arch-nav-pill.active {
-  background-color: var(--accent-slate);
-  color: #ffffff;
-  border-color: var(--accent-slate);
-  box-shadow: 0 2px 8px rgba(48, 59, 74, 0.22);
-}
-
-.arch-pill-icon {
-  font-size: 0.85rem;
-  line-height: 1;
-}
-
-.arch-modal-body {
-  padding: 1.25rem;
-  overflow-y: auto;
-  max-height: calc(90vh - 120px);
-  background-color: #fafbfc;
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-
-.arch-modal-dialog.fullscreen .arch-modal-body {
-  max-height: calc(96vh - 120px);
-}
-
-/* Component Telemetry Strip */
-.arch-telemetry-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 0.75rem;
-}
-
-.arch-telemetry-chip {
-  background-color: #ffffff;
-  border: 1px solid var(--border-card);
-  border-radius: 10px;
-  padding: 0.65rem 0.95rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-}
-
-.arch-chip-label {
-  font-size: 0.68rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-
-.arch-chip-value {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.2;
-}
-
-/* Interactive Visual Pipeline Canvas */
-.arch-canvas-container {
-  background-color: #ffffff;
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius-card);
-  padding: 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-}
-
-.arch-canvas-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.arch-canvas-title {
-  font-size: 0.82rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-
-.arch-canvas-hint {
-  font-size: 0.73rem;
-  color: var(--text-muted);
-  font-style: italic;
-}
-
-.arch-pipeline-flow {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 0.85rem;
-}
-
-.arch-node-card {
-  background-color: #f8fafc;
-  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent-slate);
   border-radius: 10px;
   padding: 0.9rem 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  position: relative;
+  gap: 0.65rem;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
 }
 
-.arch-node-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--accent-slate);
-  background-color: #ffffff;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+.evidence-state-card.tone-amber {
+  border-left-color: #d97706;
+  background-color: #fffbeb;
 }
 
-.arch-node-card.selected {
-  border-color: #3b82f6;
-  background-color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2), 0 4px 12px rgba(59, 130, 246, 0.08);
+.evidence-state-card.tone-red {
+  border-left-color: var(--accent-red);
+  background-color: var(--accent-red-bg);
 }
 
-.arch-node-top {
+.evidence-state-card.tone-purple {
+  border-left-color: var(--accent-slate);
+  background-color: var(--accent-slate-light);
+}
+
+.evidence-state-card.tone-gray {
+  border-left-color: var(--text-muted);
+  background-color: var(--bg-page);
+}
+
+.evidence-state-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
 }
 
-.arch-node-step {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--accent-slate);
-  background-color: #ffffff;
-  border: 1px solid var(--border-card);
-  border-radius: 5px;
-  padding: 0.15rem 0.4rem;
-}
-
-.arch-node-title {
-  font-size: 0.88rem;
-  font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.3;
-}
-
-.arch-node-desc {
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-
-.arch-node-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 0.2rem;
-  padding-top: 0.45rem;
-  border-top: 1px dashed var(--border-card);
-}
-
-.arch-node-action {
-  font-size: 0.7rem;
+.evidence-state-title {
+  margin: 0;
+  font-size: 0.85rem;
   font-weight: 600;
-  color: #2563eb;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-/* Deep-Dive Node Inspector Drawer */
-.arch-inspector-box {
-  background-color: #ffffff;
-  border: 1px solid #bfdbfe;
-  border-radius: var(--radius-card);
-  padding: 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
-}
-
-.arch-inspector-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  border-bottom: 1px solid #eff6ff;
-  padding-bottom: 0.65rem;
-}
-
-.arch-inspector-title {
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: #1e3a8a;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.arch-inspector-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 1rem;
-}
-
-.arch-inspector-card {
-  background-color: #f8fafc;
-  border: 1px solid var(--border-card);
-  border-radius: 8px;
-  padding: 0.85rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-
-.arch-inspector-label {
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-
-.arch-inspector-val {
-  font-size: 0.82rem;
   color: var(--text-primary);
+}
+
+.evidence-state-summary {
+  margin: 0;
+  font-size: 0.78rem;
   line-height: 1.45;
+  color: var(--text-secondary);
 }
 
-.arch-formula-box {
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  background-color: #f1f5f9;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 0.6rem 0.85rem;
-  font-size: 0.82rem;
-  color: #0f172a;
-  overflow-x: auto;
-}
-
-/* Component Technical Specs Grid */
-.arch-spec-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.85rem;
-}
-
-.arch-spec-card {
-  background-color: #ffffff;
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius-card);
-  padding: 1rem 1.15rem;
+.evidence-state-rows {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.arch-spec-label {
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-
-.arch-spec-val {
-  font-size: 0.82rem;
-  color: var(--text-primary);
+.evidence-state-row {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 0.5rem;
+  font-size: 0.74rem;
   line-height: 1.4;
 }
 
-.arch-spec-val code {
+.evidence-state-row-label {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.evidence-state-row-value {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.evidence-state-hint {
+  margin: 0;
+  padding-top: 0.35rem;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+/* RAES Evidence Ledger Card */
+.raes-ledger-card {
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.75rem;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.raes-ledger-card:hover {
+  border-color: var(--accent-slate);
+  background-color: var(--bg-card-hover);
+}
+
+.raes-ledger-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-bottom: 0.45rem;
+}
+
+.raes-ledger-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.raes-sha-pill {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 0.75rem;
-  background-color: #f1f5f9;
-  padding: 0.15rem 0.4rem;
-  border-radius: 4px;
-  color: #0f172a;
+  font-size: 0.68rem;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.1rem 0.4rem;
+  color: var(--text-secondary);
+}
+
+.raes-ledger-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.raes-ledger-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.raes-ledger-details {
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  display: none;
+}
+
+.raes-ledger-card.expanded .raes-ledger-details {
+  display: block;
+}
+
+/* Enterprise Metrics Sub-Tabs */
+.metrics-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
+  padding: 0.25rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.metrics-subtab-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.42rem 0.85rem;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.metrics-subtab-btn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-card-hover);
+}
+
+.metrics-subtab-btn.active {
+  background-color: var(--accent-slate);
+  color: #ffffff;
+}
+
+.metrics-subpanel {
+  display: none;
+}
+
+.metrics-subpanel.active {
+  display: block;
+  animation: panelFadeIn 120ms ease-out;
+}
+
+@keyframes panelFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-panel,
+  .metrics-subpanel.active {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.metrics-charts-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+@media (max-width: 980px) {
+  .metrics-charts-two-col {
+    grid-template-columns: 1fr;
+  }
 }
 
 
