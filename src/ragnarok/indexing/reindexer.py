@@ -13,7 +13,7 @@ from uuid import UUID
 
 import structlog
 
-from ragnarok.core.config import AppConfig
+from ragnarok.core.config import AppConfig, resolve_repo_path
 from ragnarok.indexing.dense import DenseIndex, EmbedderProtocol
 from ragnarok.indexing.lexical import LexicalIndex
 from ragnarok.storage.repository import RelationalRepository
@@ -37,8 +37,8 @@ class ReindexService:
     ) -> None:
         self.repository = repository
         self.config = config if config is not None else AppConfig()
-        self.bm25_index_dir = Path(bm25_index_dir)
-        self.dense_index_dir = Path(dense_index_dir)
+        self.bm25_index_dir = resolve_repo_path(bm25_index_dir)
+        self.dense_index_dir = resolve_repo_path(dense_index_dir)
         self.embedder = embedder
 
         self.bm25_index_dir.mkdir(parents=True, exist_ok=True)

@@ -144,10 +144,24 @@ class StagingService:
             shutil.copy2(source, dest)
         return dest
 
+    def _resolve_unique_filename(self, desired_name: str) -> str:
+        """Returns desired_name if unused, otherwise '<desired_name>(1)', '<desired_name>(2)', etc."""
+        try:
+            existing_names = {d.filename for d in self.repository.list_all_documents()}
+        except Exception:
+            existing_names = set()
+        if desired_name not in existing_names:
+            return desired_name
+        idx = 1
+        while f"{desired_name}({idx})" in existing_names:
+            idx += 1
+        return f"{desired_name}({idx})"
+
     def process_file(
         self,
         file_path: Path | str,
         raise_on_duplicate: bool = False,
+        original_filename: str | None = None,
     ) -> StagingResult:
         """
         Executes Stage 1 ingestion:
@@ -199,10 +213,12 @@ class StagingService:
         # Move file permanently to data/raw/<stem>_<short_id>.<ext>
         shutil.move(str(path), str(raw_target_path))
 
-        # Register document in DuckDB
+        # Register document in DuckDB with clean, collision-disambiguated display filename
+        desired_name = original_filename or path.name
+        display_filename = self._resolve_unique_filename(desired_name)
         doc = Document(
             document_id=document_id,
-            filename=path.name,
+            filename=display_filename,
             raw_file_path=str(raw_target_path),
             parsed_file_path=str(parsed_target_path),
             file_type=file_type,

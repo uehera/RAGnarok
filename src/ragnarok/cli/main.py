@@ -140,6 +140,9 @@ def query_command(
     enable_rewrite: bool = typer.Option(
         False, "--rewrite", help="Enable pre-retrieval query rewriting."
     ),
+    enable_multi_hop: bool = typer.Option(
+        False, "--multi-hop", help="Enable opt-in Multi-Hop bridge retrieval."
+    ),
 ) -> Any:
     """
     Execute full retrieval and live streaming synthesis for a query.
@@ -152,7 +155,18 @@ def query_command(
 
     try:
         from ragnarok.core.config import load_config
-        from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
+        from ragnarok.core.exceptions import RaesEnforcementError
+        from ragnarok.core.telemetry import (
+            enrich_telemetry_with_gateway,
+            format_raes_audit_summary,
+            sanitize_error_code_and_message,
+        )
+        from ragnarok.gateway import (
+            GatewaySecurityViolation,
+            GenerationGatewayRequest,
+            UniversalGenerationGateway,
+            resolve_gateway_bundle_and_registry,
+        )
         from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
         from ragnarok.retrieval.rewriter import QueryRewriter
         from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagGate
@@ -173,7 +187,7 @@ def query_command(
         if not guard_decision.is_safe or (
             config.guardrails.strict_mode and not guard_decision.is_topical
         ):
-            console.rule("[bold red]🛡️ Security Firewall: Threat Intercepted[/bold red]")
+            console.rule("[bold red]Security Firewall · Threat Intercepted[/bold red]")
             console.print(format_guardrail_refusal(guard_decision))
             console.rule(
                 "[bold red]────────────────────────────────────────────────────────────────────────[/bold red]"
@@ -202,26 +216,46 @@ def query_command(
         if config.query_rewriting.enabled:
             effective_query = QueryRewriter(config=config.query_rewriting).rewrite(text)
 
-        # 1. Retrieve candidates and expand parent context
-        context_payload, candidates, stage_latencies = retrieve_and_assemble_context(
-            query=effective_query,
-            config=config,
-            strategy=strategy,
-            rerank=not no_rerank,
-            budget=budget,
-        )
+        try:
+            # 1. Retrieve candidates and expand parent context
+            context_payload, candidates, stage_latencies = retrieve_and_assemble_context(
+                query=effective_query,
+                config=config,
+                strategy=strategy,
+                rerank=not no_rerank,
+                budget=budget,
+                multi_hop=enable_multi_hop,
+            )
+            bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
+                context_payload, config
+            )
+            gateway = UniversalGenerationGateway.from_config(
+                config=config,
+                console=console,
+                evidence_registry=registry,
+            )
 
-        gateway = UniversalGenerationGateway.from_config(config=config, console=console)
-        bundle = gateway.build_bundle_from_context(context_payload)
-
-        # 2. Execute grounded streaming generation via Universal Generation Gateway
-        gw_res = gateway.execute(
-            GenerationGatewayRequest(
-                query=text,
-                mode="grounded_rag",
-                evidence_bundle=bundle,
-                stream=True,
-                render_live=True,
+            # 2. Execute grounded streaming generation via Universal Generation Gateway
+            gw_res = gateway.execute(
+                GenerationGatewayRequest(
+                    query=text,
+                    mode="grounded_rag",
+                    evidence_bundle=bundle,
+                    stream=True,
+                    render_live=True,
+                    allow_unverified_context=allow_unverified,
+                )
+            )
+        except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
+            code, safe_msg = sanitize_error_code_and_message(sec_exc)
+            console.print(f"[bold red]Security Error:[/bold red] {safe_msg} ({code})")
+            raise typer.Exit(code=1) from sec_exc
+        raes_summary = format_raes_audit_summary(
+            enrich_telemetry_with_gateway(
+                getattr(context_payload, "raes_telemetry", None),
+                config=config,
+                bundle=bundle,
+                gw_res=gw_res,
             )
         )
         response = gw_res.response
@@ -234,7 +268,7 @@ def query_command(
         from rich.table import Table
 
         console.print()
-        console.rule("[bold cyan]🛡️ RAGnarok Multi-Surface Security & Grounding Audit[/bold cyan]")
+        console.rule("[bold cyan]RAGnarok Multi-Surface Security & Grounding Audit[/bold cyan]")
         audit_table = Table.grid(padding=(0, 2))
         audit_table.add_column(style="dim", justify="right", width=25)
         audit_table.add_column(style="white")
@@ -242,6 +276,10 @@ def query_command(
         audit_table.add_row(
             "Surface 1 · Input Gateway :",
             f"[bold green]PASSED[/bold green] [dim](tier={guard_decision.tier}, latency={guard_decision.latency_ms:.2f}ms)[/dim]",
+        )
+        audit_table.add_row(
+            "RAES Enforcement          :",
+            f"[dim]{raes_summary}[/dim]",
         )
         if context_payload.dropped_parents_count > 0:
             audit_table.add_row(
@@ -282,11 +320,11 @@ def query_command(
         # Post-Hoc Output Guard Warnings
         if response.secrets_redacted:
             console.print(
-                f"[bold yellow]🛡️ Output Guard:[/bold yellow] [dim]Redacted sensitive tokens: {', '.join(response.secrets_redacted)}[/dim]"
+                f"[bold yellow]Output Guard:[/bold yellow] [dim]Redacted sensitive tokens: {', '.join(response.secrets_redacted)}[/dim]"
             )
         if not response.is_grounded:
             console.print(
-                "[bold red]⚠️ Grounding Warning:[/bold red] [red]The generated answer contains assertions not grounded in the retrieved documentation.[/red]"
+                "[bold red]Grounding Warning:[/bold red] [red]The generated answer contains assertions not grounded in the retrieved documentation.[/red]"
             )
 
         # Optional provenance display
@@ -325,9 +363,27 @@ def query_command(
 
     except KeyboardInterrupt:
         console.print("\n[dim]Query interrupted.[/dim]")
+    except FileNotFoundError as e:
+        console.print(
+            f"[bold red]Index / Storage Error:[/bold red] {e}\n"
+            "[dim]Hint: Ingest documents and build indexes first via "
+            "[bold cyan]rag ingest <path>[/bold cyan] or [bold cyan]rag reindex[/bold cyan].[/dim]"
+        )
+        logger.error("Query command missing index/storage", error=str(e))
+        raise typer.Exit(code=1) from e
     except Exception as e:
-        console.print(f"[bold red]Query failed: {e}[/bold red]")
-        logger.error("Query command failed", error=str(e))
+        err_text = str(e)
+        if "APIError" in err_text or "api.groq.com" in err_text or "Connection" in err_text:
+            console.print(
+                f"[bold red]Provider Error:[/bold red] {e}\n"
+                "[dim]Hint: Check GROQ_API_KEY in .env and outbound network connectivity, or run [bold cyan]rag doctor[/bold cyan].[/dim]"
+            )
+        else:
+            console.print(
+                f"[bold red]Query Error:[/bold red] {e}\n"
+                "[dim]Hint: Run [bold cyan]rag doctor[/bold cyan] to verify DuckDB, indexes, and configuration.[/dim]"
+            )
+        logger.error("Query command failed", error=err_text)
         raise typer.Exit(code=1) from e
 
 
@@ -342,17 +398,19 @@ def query_alias(
     show_provenance: bool = typer.Option(False, "--provenance", "-p"),
     enable_self_rag: bool = typer.Option(False, "--self-rag"),
     enable_rewrite: bool = typer.Option(False, "--rewrite"),
+    enable_multi_hop: bool = typer.Option(False, "--multi-hop"),
 ) -> None:
     """Shorthand for `rag query`."""
     query_command(
-        text,
-        strategy,
-        no_rerank,
-        budget,
-        show_waterfall,
-        show_provenance,
-        enable_self_rag,
-        enable_rewrite,
+        text=text,
+        strategy=strategy,
+        no_rerank=no_rerank,
+        budget=budget,
+        show_waterfall=show_waterfall,
+        show_provenance=show_provenance,
+        enable_self_rag=enable_self_rag,
+        enable_rewrite=enable_rewrite,
+        enable_multi_hop=enable_multi_hop,
     )
 
 
@@ -801,6 +859,78 @@ def stats_command() -> None:
 def stats_alias() -> None:
     """Shorthand for `rag stats`."""
     stats_command()
+
+
+@app.command(name="raes", rich_help_panel="Diagnostics")
+def raes_command() -> None:
+    """
+    Inspect RAES Evidence Governance configuration, safeguard gates, and EvidenceRegistry status.
+    """
+    from rich.panel import Panel
+    from rich.table import Table
+
+    from ragnarok.core.config import load_config
+    from ragnarok.storage.database import get_db_pool
+
+    console.rule("[bold cyan]RAES Evidence Governance & Safeguard Gates[/bold cyan]")
+    cfg = load_config()
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style="bold cyan", width=26)
+    grid.add_column(style="white")
+
+    grid.add_row("RAES Pipeline", f"enabled={cfg.raes.enabled} · mode={cfg.raes.security_mode.value}")
+    grid.add_row("Fail-Closed Policy", f"allow_fallback_on_error={cfg.raes.allow_fallback_on_error}")
+    grid.add_row(
+        "Classifier Gates",
+        f"j10.enabled={cfg.raes.models.j10.enabled} · c09.enabled={cfg.raes.models.c09.enabled}",
+    )
+    grid.add_row(
+        "Output Grounding Guard",
+        f"enable_grounding_check={cfg.guardrails.enable_grounding_check} · backend={cfg.guardrails.classifier_backend}",
+    )
+    grid.add_row(
+        "Multi-Hop Bridge",
+        f"enable_multi_hop={cfg.hybrid_retrieval.enable_multi_hop} (opt-in via --multi-hop / /multihop)",
+    )
+
+    try:
+        db_url = os.getenv("DATABASE_URL", cfg.secrets.db_path)
+        pool = get_db_pool(db_url)
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM evidence_records;")
+            ev_count = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM evidence_decisions;")
+            dec_count = cur.fetchone()[0]
+        grid.add_row(
+            "EvidenceRegistry (DuckDB)",
+            f"evidence_records={ev_count} · evidence_decisions={dec_count}",
+        )
+    except Exception as exc:
+        err_msg = str(exc).splitlines()[0]
+        if "Conflicting lock" in str(exc):
+            grid.add_row(
+                "EvidenceRegistry (DuckDB)",
+                "[yellow]Locked by another RAGnarok process (e.g., 'rag ui')[/yellow]",
+            )
+        elif "does not exist" in str(exc):
+            grid.add_row(
+                "EvidenceRegistry (DuckDB)",
+                "[yellow]Uninitialized (run 'rag ingest <path>' to initialize DuckDB)[/yellow]",
+            )
+        else:
+            grid.add_row(
+                "EvidenceRegistry (DuckDB)",
+                f"[yellow]Unavailable ({err_msg})[/yellow]",
+            )
+
+    console.print(
+        Panel(
+            grid,
+            title="[bold cyan]RAES Governance Summary[/bold cyan]",
+            border_style="cyan",
+            padding=(1, 2),
+        )
+    )
 
 
 # ---------------------------------------------------------------------------

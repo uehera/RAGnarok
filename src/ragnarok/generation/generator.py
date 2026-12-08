@@ -164,19 +164,33 @@ class AnswerGenerator:
             if isinstance(context, AssembledContextPayload)
             else str(context)
         )
+        active_guard_cfg = self.guardrails_config
         try:
-            guard_service = (
-                GuardrailsService(config=self.guardrails_config)
-                if self.guardrails_config is not None
-                else GuardrailsService.from_config()
-            )
+            if active_guard_cfg is None:
+                from ragnarok.core.config import load_config
+
+                active_guard_cfg = load_config().guardrails
+            guard_service = GuardrailsService(config=active_guard_cfg)
             output_guard_decision = guard_service.validate_output(
                 text=raw_text,
                 context=context_str,
             )
             sanitized_text = output_guard_decision.redacted_text
-        except Exception:
-            sanitized_text = sanitize_generated_text(raw_text)
+        except Exception as exc:
+            if active_guard_cfg is not None and active_guard_cfg.fail_closed:
+                from ragnarok.guardrails.contract import OutputGuardDecision
+                from ragnarok.guardrails.output_guard import UNGROUNDED_VIOLATION_MESSAGE
+
+                sanitized_text = UNGROUNDED_VIOLATION_MESSAGE
+                output_guard_decision = OutputGuardDecision(
+                    is_grounded=False,
+                    redacted_text=UNGROUNDED_VIOLATION_MESSAGE,
+                    secrets_detected=[],
+                    fallback_message=UNGROUNDED_VIOLATION_MESSAGE,
+                    unsupported_claims=[f"OutputGuard failed (fail-closed): {exc}"],
+                )
+            else:
+                sanitized_text = sanitize_generated_text(raw_text)
 
         # Citation Resolution & Ghost Citation Elimination
         valid_citations, ghost_citations = resolve_citations(

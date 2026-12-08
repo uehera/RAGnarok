@@ -48,16 +48,16 @@ class DevShellSession:
             "Workspace", "[bold white]RAGnarok Developer Workspace (Dev Deck)[/bold white]"
         )
         grid.add_row("Core Operations", "ingest <path> (in) | reindex (rx)")
-        grid.add_row("Diagnostics", "doctor (doc) | stats (st)")
+        grid.add_row("Diagnostics", "doctor (doc) | stats (st) | raes")
         grid.add_row("Web Interface", "ui (serve) [launch interactive web server]")
         grid.add_row("Inspection", "/source <N> (inspect source text)")
         grid.add_row(
             "Retrieval Query",
-            'query "<text>" (q) [--waterfall, --provenance, --strategy, --budget]',
+            'query "<text>" (q) [--waterfall, --provenance, --strategy, --budget, --multi-hop]',
         )
         grid.add_row(
             "Component Probes",
-            "parse, chunk, embed, bm25, route, rerank, context, guard, pii, auto, eval",
+            "parse, chunk, embed, bm25, route, rerank, context, guard, pii, screening, raes, auto, eval",
         )
         grid.add_row("Workspace Controls", "help (/help) | clear (/clear) | exit (quit)")
         grid.add_row(
@@ -99,6 +99,11 @@ class DevShellSession:
             "stats (st)", "Diagnostics", "Display database record counts and index disk sizes"
         )
         table.add_row(
+            "raes",
+            "Diagnostics",
+            "Inspect RAES Evidence Governance, safeguard gates (j10/c09), and EvidenceRegistry",
+        )
+        table.add_row(
             "/source <N>, /s <N>",
             "Inspection",
             "Inspect full text and metadata for source block [N]",
@@ -106,7 +111,7 @@ class DevShellSession:
         table.add_row(
             'query "<text>" (q)',
             "Retrieval",
-            "Test full retrieval & generation [--waterfall, --provenance, --strategy, --budget]",
+            "Test full retrieval & generation [--waterfall, --provenance, --strategy, --budget, --multi-hop]",
         )
         table.add_row(
             "add <file> [dest] (a)",
@@ -374,7 +379,7 @@ class DevShellSession:
 
                 if not args:
                     self.console.print(
-                        "[bold red]Usage: query <text> [--waterfall] [--provenance] [--strategy <name>] [--budget <n>][/bold red]"
+                        "[bold red]Usage: query <text> [--waterfall] [--provenance] [--strategy <name>] [--budget <n>] [--multi-hop][/bold red]"
                     )
                     return True
 
@@ -382,6 +387,7 @@ class DevShellSession:
                 show_w = "--waterfall" in args or "-w" in args
                 show_p = "--provenance" in args or "-p" in args
                 no_rerank = "--no-rerank" in args
+                enable_multi_hop = "--multi-hop" in args
                 strategy = "hybrid"
                 budget = 0
 
@@ -406,6 +412,7 @@ class DevShellSession:
                         budget=budget,
                         show_waterfall=show_w,
                         show_provenance=show_p,
+                        enable_multi_hop=enable_multi_hop,
                     )
                     if result:
                         self.last_context_payload, self.last_candidates = result
@@ -521,6 +528,13 @@ class DevShellSession:
                 with contextlib.suppress(SystemExit):
                     probe_screening()
 
+            # Diagnostics: RAES Governance & EvidenceRegistry
+            elif cmd == "raes":
+                from ragnarok.cli.main import raes_command
+
+                with contextlib.suppress(SystemExit):
+                    raes_command()
+
             else:
                 self.console.print(
                     f"[yellow]Unknown command: '{cmd}'. Type 'help' for available workspace commands.[/yellow]"
@@ -529,7 +543,10 @@ class DevShellSession:
         except SystemExit:
             pass
         except Exception as e:
-            self.console.print(f"[bold red]Command '{cmd}' failed: {e}[/bold red]")
+            self.console.print(
+                f"[bold red]Error ({cmd}):[/bold red] {e}\n"
+                "[dim]Hint: Type '/help' for command syntax or 'doctor' to check DB/index health.[/dim]"
+            )
             logger.error("Dev shell command failed", command=cmd, error=str(e))
 
         return True
@@ -546,7 +563,7 @@ def run_dev_shell(console: Console | None = None) -> None:
     try:
         while True:
             try:
-                user_input = input("\n🔱 rag-dev> ").strip()
+                user_input = input("\nrag-dev > ").strip()
             except EOFError:
                 session.console.print("\n[dim]End of input. Exiting developer workspace...[/dim]")
                 break

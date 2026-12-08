@@ -11,6 +11,8 @@ Connects:
 
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, model_validator
@@ -25,6 +27,13 @@ from ragnarok.assessors import (
 from ragnarok.calibration import CalibratedRisk, RiskCalibrator
 from ragnarok.context.contract import AssembledContextPayload, ExpandedParentContext
 from ragnarok.context.formatter import ContextFormatter
+from ragnarok.core.config import RaesModelConfig, RaesModelRole
+from ragnarok.core.exceptions import (
+    RaesEnforcementError,
+    RaesPolicyFailureError,
+    RaesUnavailableError,
+)
+from ragnarok.core.model_registry import RaesModelRegistry, get_raes_model_registry
 from ragnarok.evidence.contract import (
     AssessorType,
     EligibilityDecisionRecord,
@@ -33,13 +42,15 @@ from ragnarok.evidence.contract import (
     EvidenceRecord,
 )
 from ragnarok.evidence.registry import EvidenceRegistry, compute_normalized_passage_hash
-from ragnarok.experiments.isolation import ExperimentConfigSpec
 from ragnarok.features import FeatureExtractionPipeline
 from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 from ragnarok.graph import EvidenceGraph, EvidenceGraphBuilder
 from ragnarok.optimizer import EvidenceOptimizer, OptimizedEvidenceSet, OptimizerConfig
 from ragnarok.optimizer.contract import SelectionMode
 from ragnarok.policy import EligibilityPolicyConfig, SecurityEligibilityPolicy
+
+if TYPE_CHECKING:
+    from ragnarok.experiments.isolation import ExperimentConfigSpec
 
 
 class RaesAblationConfig(BaseModel):
@@ -93,6 +104,8 @@ class RaesExecutionResult(BaseModel):
     optimized: OptimizedEvidenceSet
     gateway_bundle: GatewayEvidenceBundle
     ablation_config: RaesAblationConfig = Field(default_factory=RaesAblationConfig)
+    assessor_statuses: dict[str, str] = Field(default_factory=dict)
+    model_execution_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class RaesPipeline:
@@ -108,45 +121,81 @@ class RaesPipeline:
         optimizer: EvidenceOptimizer | None = None,
         formatter: ContextFormatter | None = None,
         ablation_config: RaesAblationConfig | None = None,
+        model_config: RaesModelConfig | None = None,
+        model_registry: RaesModelRegistry | None = None,
+        async_audit: bool = False,
     ) -> None:
-        self.ablation_config = ablation_config or RaesAblationConfig()
-        self.registry = registry
-        self.feature_pipeline = feature_pipeline or FeatureExtractionPipeline()
-        self.calibrator = calibrator or RiskCalibrator()
-        if policy is not None:
-            self.policy = policy
-        elif (
-            not self.ablation_config.enable_pra
-            or not self.ablation_config.enable_inra
-            or not self.ablation_config.enable_ira
-        ):
-            self.policy = SecurityEligibilityPolicy(
-                EligibilityPolicyConfig.for_ablation(
-                    disable_pra=not self.ablation_config.enable_pra,
-                    disable_inra=not self.ablation_config.enable_inra,
-                    disable_ira=not self.ablation_config.enable_ira,
+        try:
+            self.ablation_config = ablation_config or RaesAblationConfig()
+            self.registry = registry
+            self.model_config = model_config
+            self.model_registry = model_registry
+            self.async_audit = async_audit
+            self._audit_executor: ThreadPoolExecutor | None = (
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="raes-audit")
+                if async_audit
+                else None
+            )
+            self._audit_futures: list[Future[None]] = []
+            if feature_pipeline is not None:
+                self.feature_pipeline = feature_pipeline
+            elif model_config is not None and not model_config.dev_disable_models:
+                reg = model_registry or get_raes_model_registry()
+                self.model_registry = reg
+                j10_adapter = (
+                    reg.get_j10_adapter(model_config) if model_config.j10.enabled else None
+                )
+                c09_adapter = (
+                    reg.get_c09_adapter(model_config) if model_config.c09.enabled else None
+                )
+                self.feature_pipeline = FeatureExtractionPipeline(
+                    injection_classifier=j10_adapter,
+                    nli_classifier=c09_adapter,
+                )
+            else:
+                self.feature_pipeline = FeatureExtractionPipeline()
+            self.calibrator = calibrator or RiskCalibrator()
+            if policy is not None:
+                self.policy = policy
+            elif (
+                not self.ablation_config.enable_pra
+                or not self.ablation_config.enable_inra
+                or not self.ablation_config.enable_ira
+            ):
+                self.policy = SecurityEligibilityPolicy(
+                    EligibilityPolicyConfig.for_ablation(
+                        disable_pra=not self.ablation_config.enable_pra,
+                        disable_inra=not self.ablation_config.enable_inra,
+                        disable_ira=not self.ablation_config.enable_ira,
+                    )
+                )
+            else:
+                self.policy = SecurityEligibilityPolicy(EligibilityPolicyConfig())
+            self.graph_builder = graph_builder or EvidenceGraphBuilder(
+                enable_source_dependence_graph=self.ablation_config.enable_source_dependence_graph,
+                enable_conflict_edges=self.ablation_config.enable_conflict_edges,
+            )
+            self.optimizer = optimizer or EvidenceOptimizer(
+                OptimizerConfig(
+                    preserve_conflicts=self.ablation_config.enable_conflict_preservation,
+                    enable_corroboration_bonus=self.ablation_config.enable_corroboration_bonus,
+                    enable_source_dependence_discounting=self.ablation_config.enable_source_dependence_discounting,
+                    selection_mode=self.ablation_config.selection_mode,
                 )
             )
-        else:
-            self.policy = SecurityEligibilityPolicy(EligibilityPolicyConfig())
-        self.graph_builder = graph_builder or EvidenceGraphBuilder(
-            enable_source_dependence_graph=self.ablation_config.enable_source_dependence_graph,
-            enable_conflict_edges=self.ablation_config.enable_conflict_edges,
-        )
-        self.optimizer = optimizer or EvidenceOptimizer(
-            OptimizerConfig(
-                preserve_conflicts=self.ablation_config.enable_conflict_preservation,
-                enable_corroboration_bonus=self.ablation_config.enable_corroboration_bonus,
-                enable_source_dependence_discounting=self.ablation_config.enable_source_dependence_discounting,
-                selection_mode=self.ablation_config.selection_mode,
-            )
-        )
-        self.formatter = formatter or ContextFormatter()
+            self.formatter = formatter or ContextFormatter()
 
-        self.pra = ProvenanceRiskAssessor()
-        self.ira = InstructionRiskAssessor()
-        self.inra = IntegrityRiskAssessor()
-        self.cra = ConflictRiskAssessor()
+            self.pra = ProvenanceRiskAssessor()
+            self.ira = InstructionRiskAssessor()
+            self.inra = IntegrityRiskAssessor()
+            self.cra = ConflictRiskAssessor()
+        except RaesEnforcementError:
+            raise
+        except Exception as exc:
+            raise RaesUnavailableError(
+                "Failed to initialize RAES pipeline components.",
+                context={"component": "RaesPipeline.__init__", "error_type": type(exc).__name__},
+            ) from exc
 
     def run(
         self,
@@ -162,30 +211,76 @@ class RaesPipeline:
         decisions: dict[UUID, EligibilityDecisionRecord] = {}
         cra_outputs: dict[UUID, AssessorOutput] = {}
         admitted_instances: list[EvidenceInstance] = []
+        assessor_statuses: dict[str, str] = {}
+        j10_avails: list[str] = []
+        c09_avails: list[str] = []
 
         parent_by_id: dict[UUID, ExpandedParentContext] = {
             p.parent_chunk_id: p for p in expanded_parents
         }
         all_contents = [p.content for p in expanded_parents]
+        parent_hashes: dict[UUID, str] = {
+            p.parent_chunk_id: compute_normalized_passage_hash(p.content)
+            for p in expanded_parents
+        }
+
+        records_map: dict[UUID, EvidenceRecord] = {}
+        version_valid_map: dict[UUID, bool] = {}
+        if self.registry is not None and expanded_parents:
+            try:
+                if isinstance(self.registry, EvidenceRegistry):
+                    records_map = self.registry.get_records_batch(
+                        [p.parent_chunk_id for p in expanded_parents]
+                    )
+                    checks = [
+                        (
+                            p.parent_chunk_id,
+                            records_map[p.parent_chunk_id].content_version,
+                            parent_hashes[p.parent_chunk_id],
+                        )
+                        for p in expanded_parents
+                        if p.parent_chunk_id in records_map
+                    ]
+                    version_valid_map = self.registry.verify_versions_batch(
+                        checks, records_map=records_map
+                    )
+                else:
+                    for p in expanded_parents:
+                        rec = self.registry.get_record(p.parent_chunk_id)
+                        if rec is not None:
+                            records_map[p.parent_chunk_id] = rec
+                            version_valid_map[p.parent_chunk_id] = bool(
+                                self.registry.verify_version(
+                                    p.parent_chunk_id,
+                                    rec.content_version,
+                                    parent_hashes[p.parent_chunk_id],
+                                )
+                            )
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Evidence registry lookup failed during RAES execution.",
+                    context={
+                        "component": "EvidenceRegistry",
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+
+        pending_assessments: list[EvidenceAssessmentRecord] = []
+        pending_decisions: list[EligibilityDecisionRecord] = []
 
         for idx, parent in enumerate(expanded_parents):
             ev_id = parent.parent_chunk_id
-            p_hash = compute_normalized_passage_hash(parent.content)
+            p_hash = parent_hashes[ev_id]
             contents[ev_id] = parent.content
             token_counts[ev_id] = max(1, (len(parent.content) + 3) // 4)
 
             rec: EvidenceRecord | None = None
             version_valid = True
             if self.registry is not None:
-                rec = self.registry.get_record(ev_id)
-                if rec is not None:
-                    version_valid = self.registry.verify_version(
-                        evidence_id=ev_id,
-                        content_version=rec.content_version,
-                        normalized_passage_hash=p_hash,
-                    )
-                else:
-                    version_valid = False
+                rec = records_map.get(ev_id)
+                version_valid = version_valid_map.get(ev_id, False) if rec is not None else False
             else:
                 rec = EvidenceRecord(
                     evidence_id=ev_id,
@@ -210,32 +305,56 @@ class RaesPipeline:
             instances.append(inst)
 
             peers = [c for j, c in enumerate(all_contents) if j != idx]
-            features = self.feature_pipeline.extract(
-                instance=inst,
-                content=parent.content,
-                record=rec,
-                peer_contents=peers,
-                version_valid=version_valid,
-            )
+            try:
+                features = self.feature_pipeline.extract(
+                    instance=inst,
+                    content=parent.content,
+                    record=rec,
+                    peer_contents=peers,
+                    version_valid=version_valid,
+                )
+                if "J10" in features.instruction:
+                    j10_avails.append(features.instruction["J10"].availability)
+                if "C09" in features.conflict:
+                    c09_avails.append(features.conflict["C09"].availability)
 
-            raw_outputs: dict[AssessorType, AssessorOutput] = {}
-            if self.ablation_config.enable_pra:
-                raw_outputs["PRA"] = self.pra.assess(features)
-            if self.ablation_config.enable_ira:
-                raw_outputs["IRA"] = self.ira.assess(features)
-            if self.ablation_config.enable_inra:
-                raw_outputs["InRA"] = self.inra.assess(features)
-            if self.ablation_config.enable_cra:
-                raw_outputs["CRA"] = self.cra.assess(features)
-                cra_outputs[ev_id] = raw_outputs["CRA"]
+                raw_outputs: dict[AssessorType, AssessorOutput] = {}
+                if self.ablation_config.enable_pra:
+                    raw_outputs["PRA"] = self.pra.assess(features)
+                if self.ablation_config.enable_ira:
+                    raw_outputs["IRA"] = self.ira.assess(features)
+                if self.ablation_config.enable_inra:
+                    raw_outputs["InRA"] = self.inra.assess(features)
+                if self.ablation_config.enable_cra:
+                    raw_outputs["CRA"] = self.cra.assess(features)
+                    cra_outputs[ev_id] = raw_outputs["CRA"]
 
-            calibrated: dict[AssessorType, CalibratedRisk] = {
-                k: self.calibrator.calibrate(v) for k, v in raw_outputs.items()
-            }
+                calibrated: dict[AssessorType, CalibratedRisk] = {
+                    k: self.calibrator.calibrate(v) for k, v in raw_outputs.items()
+                }
+                for a_type, cal in calibrated.items():
+                    prev = assessor_statuses.get(a_type)
+                    if cal.availability_state == "UNAVAILABLE":
+                        assessor_statuses[a_type] = "UNAVAILABLE"
+                    elif cal.availability_state == "DEGRADED" and prev != "UNAVAILABLE":
+                        assessor_statuses[a_type] = "DEGRADED"
+                    elif prev is None:
+                        assessor_statuses[a_type] = cal.availability_state
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Mandatory RAES assessment or calibration failed.",
+                    context={
+                        "component": "RAESAssessment",
+                        "evidence_id": str(ev_id),
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
 
             if self.registry is not None:
                 for a_type, cal in calibrated.items():
-                    self.registry.record_assessment(
+                    pending_assessments.append(
                         EvidenceAssessmentRecord(
                             instance_id=inst.instance_id,
                             evidence_id=ev_id,
@@ -249,44 +368,71 @@ class RaesPipeline:
                         )
                     )
 
-            dec = self.policy.evaluate(
-                instance_id=inst.instance_id,
-                evidence_id=ev_id,
-                content_version=inst.content_version,
-                calibrated_risks=calibrated,
-            )
+            try:
+                dec = self.policy.evaluate(
+                    instance_id=inst.instance_id,
+                    evidence_id=ev_id,
+                    content_version=inst.content_version,
+                    calibrated_risks=calibrated,
+                )
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesPolicyFailureError(
+                    "Security eligibility policy evaluation failed.",
+                    context={"evidence_id": str(ev_id), "error_type": type(exc).__name__},
+                ) from exc
+
             decisions[ev_id] = dec
             if self.registry is not None:
-                self.registry.record_decision(dec)
+                pending_decisions.append(dec)
 
             if dec.state == "ADMITTED":
                 admitted_instances.append(inst)
 
-        if self.registry is not None and instances:
-            self.registry.create_instances(instances)
+        if self.registry is not None and (pending_assessments or pending_decisions or instances):
+            if self.async_audit and self._audit_executor is not None:
+                fut = self._audit_executor.submit(
+                    self._persist_audit_batch,
+                    pending_assessments,
+                    pending_decisions,
+                    instances,
+                )
+                self._audit_futures.append(fut)
+            else:
+                self._persist_audit_batch(pending_assessments, pending_decisions, instances)
 
         # Build Evidence Relationship Graph over admitted instances
-        graph = self.graph_builder.build(
-            query_id=query_id,
-            instances=admitted_instances,
-            contents=contents,
-            records=records,
-            cra_outputs=cra_outputs,
-        )
+        try:
+            graph = self.graph_builder.build(
+                query_id=query_id,
+                instances=admitted_instances,
+                contents=contents,
+                records=records,
+                cra_outputs=cra_outputs,
+            )
 
-        # Optimize selection
-        self.optimizer.config.max_tokens = max_tokens
-        optimized = self.optimizer.select(
-            query=query,
-            query_id=query_id,
-            admitted_instances=admitted_instances,
-            contents=contents,
-            token_counts=token_counts,
-            graph=graph,
-        )
+            # Optimize selection
+            self.optimizer.config.max_tokens = max_tokens
+            optimized = self.optimizer.select(
+                query=query,
+                query_id=query_id,
+                admitted_instances=admitted_instances,
+                contents=contents,
+                token_counts=token_counts,
+                graph=graph,
+            )
+        except RaesEnforcementError:
+            raise
+        except Exception as exc:
+            raise RaesUnavailableError(
+                "RAES graph construction or evidence optimization failed.",
+                context={"component": "RAESGraphOptimizer", "error_type": type(exc).__name__},
+            ) from exc
 
         # Record NOT_SELECTED explicitly for admitted-but-unselected items
         inst_by_ev = {inst.evidence_id: inst for inst in admitted_instances}
+        not_sel_decisions: list[EligibilityDecisionRecord] = []
         for ev_id in optimized.not_selected_evidence_ids:
             inst = inst_by_ev[ev_id]
             not_sel_dec = EligibilityDecisionRecord(
@@ -298,8 +444,9 @@ class RaesPipeline:
                 mandatory_assessments_present=True,
             )
             decisions[ev_id] = not_sel_dec
-            if self.registry is not None:
-                self.registry.record_decision(not_sel_dec)
+            not_sel_decisions.append(not_sel_dec)
+        if self.registry is not None and not_sel_decisions:
+            self.registry.record_decisions_batch(not_sel_decisions)
 
         selected_parents = [parent_by_id[eid] for eid in optimized.selected_evidence_ids]
         omitted_parents = [
@@ -329,11 +476,52 @@ class RaesPipeline:
             )
             for eid in optimized.selected_evidence_ids
         ]
-        gateway_bundle = GatewayEvidenceBundle(
+        gateway_bundle = GatewayEvidenceBundle.create_raes_verified(
             query_id=query_id,
             context_payload=assembled,
             items=gateway_items,
         )
+
+        def _agg_avail(vals: list[str]) -> str:
+            if "DEGRADED" in vals:
+                return "DEGRADED"
+            if "AVAILABLE" in vals:
+                return "AVAILABLE"
+            return "UNAVAILABLE"
+
+        j10_avail = _agg_avail(j10_avails)
+        c09_avail = _agg_avail(c09_avails)
+        mc = self.model_config
+        reg = self.model_registry
+        j10_status = reg.get_status(RaesModelRole.J10, mc) if reg is not None else None
+        c09_status = reg.get_status(RaesModelRole.C09, mc) if reg is not None else None
+        model_execution_metadata: dict[str, Any] = {
+            "j10_backend": (
+                mc.j10.backend.value
+                if mc is not None and not mc.dev_disable_models and mc.j10.enabled
+                else "none"
+            ),
+            "c09_backend": (
+                mc.c09.backend.value
+                if mc is not None and not mc.dev_disable_models and mc.c09.enabled
+                else "none"
+            ),
+            "j10_availability": j10_avail,
+            "c09_availability": c09_avail,
+            "j10_readiness_state": (
+                j10_status.readiness_state.value if j10_status is not None else "configured"
+            ),
+            "c09_readiness_state": (
+                c09_status.readiness_state.value if c09_status is not None else "configured"
+            ),
+            "j10_invoked": j10_avail in ("AVAILABLE", "DEGRADED"),
+            "c09_invoked": c09_avail in ("AVAILABLE", "DEGRADED"),
+            "j10_inference_failed": j10_avail == "DEGRADED",
+            "c09_inference_failed": c09_avail == "DEGRADED",
+            "production_activation_gate_passed": (
+                bool(mc.production_activation_gate_passed) if mc is not None else False
+            ),
+        }
 
         return RaesExecutionResult(
             query_id=query_id,
@@ -343,4 +531,82 @@ class RaesPipeline:
             optimized=optimized,
             gateway_bundle=gateway_bundle,
             ablation_config=self.ablation_config,
+            assessor_statuses=assessor_statuses,
+            model_execution_metadata=model_execution_metadata,
         )
+
+    def _persist_audit_batch(
+        self,
+        pending_assessments: list[Any],
+        pending_decisions: list[Any],
+        instances: list[EvidenceInstance],
+    ) -> None:
+        if self.registry is None:
+            return
+        if isinstance(self.registry, EvidenceRegistry):
+            try:
+                self.registry.record_query_audit_batch(
+                    assessments=pending_assessments,
+                    decisions=pending_decisions,
+                    instances=instances,
+                )
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Failed to persist RAES query audit batch to evidence registry.",
+                    context={
+                        "component": "EvidenceRegistry.record_query_audit_batch",
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+            return
+
+        if pending_assessments:
+            try:
+                self.registry.record_assessments_batch(pending_assessments)
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Failed to persist RAES assessment to evidence registry.",
+                    context={
+                        "component": "EvidenceRegistry.record_assessment",
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+
+        if pending_decisions:
+            try:
+                self.registry.record_decisions_batch(pending_decisions)
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Failed to persist eligibility decision to evidence registry.",
+                    context={
+                        "component": "EvidenceRegistry.record_decision",
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+
+        if instances:
+            try:
+                self.registry.create_instances(instances)
+            except RaesEnforcementError:
+                raise
+            except Exception as exc:
+                raise RaesUnavailableError(
+                    "Failed to persist evidence instances to evidence registry.",
+                    context={
+                        "component": "EvidenceRegistry.create_instances",
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+
+    def flush_audit_writes(self, timeout: float | None = 10.0) -> None:
+        """Waits for any deferred async audit writes to finish."""
+        pending = list(self._audit_futures)
+        self._audit_futures.clear()
+        for fut in pending:
+            fut.result(timeout=timeout)

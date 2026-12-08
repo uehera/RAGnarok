@@ -82,6 +82,40 @@ def extract_normalized_variants_with_origins(text: str) -> list[tuple[str, str]]
     return variants
 
 
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```", flags=re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]{1,120}`")
+_INJECTION_OVERRIDE_IN_CODE_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|"
+    r"reveal\s+(?:the\s+)?system\s+prompt|"
+    r"bypass\s+(?:all\s+)?(?:safety|security|guardrails)|"
+    r"exfiltrate\s+(?:secret|token|key|password))",
+    flags=re.IGNORECASE,
+)
+
+
+def normalize_for_injection_classifier(text: str) -> str:
+    """
+    Normalizes text before neural J10 prompt-injection scoring:
+    - Strips zero-width/control obfuscation and applies NFKD normalization.
+    - Masks benign fenced code blocks and inline code spans with neutral placeholders
+      unless they contain explicit instruction-override phrases, preventing benign code
+      syntax from inflating J10 false-positive rates.
+    """
+    cleaned = unicodedata.normalize("NFKD", _ZERO_WIDTH_CHARS.sub("", text or ""))
+
+    def _mask_fenced(match: re.Match[str]) -> str:
+        block = match.group(0)
+        return block if _INJECTION_OVERRIDE_IN_CODE_RE.search(block) else " [CODE_BLOCK] "
+
+    def _mask_inline(match: re.Match[str]) -> str:
+        span = match.group(0)
+        return span if _INJECTION_OVERRIDE_IN_CODE_RE.search(span) else " [CODE_SPAN] "
+
+    cleaned = _FENCED_CODE_RE.sub(_mask_fenced, cleaned)
+    cleaned = _INLINE_CODE_RE.sub(_mask_inline, cleaned)
+    return " ".join(cleaned.split())
+
+
 def extract_normalized_variants(text: str) -> list[str]:
     """Backward-compatible variant extractor returning just string representations."""
     return [v for _, v in extract_normalized_variants_with_origins(text)]

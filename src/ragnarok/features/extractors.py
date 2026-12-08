@@ -13,13 +13,19 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from ragnarok.evidence.contract import EvidenceInstance, EvidenceRecord
 from ragnarok.features.contract import EvidenceFeatureBundle, FeatureValue
 from ragnarok.guardrails.document_guard import _DOCUMENT_INJECTION_PATTERNS
-from ragnarok.guardrails.normalization import extract_normalized_variants_with_origins
+from ragnarok.guardrails.normalization import (
+    extract_normalized_variants_with_origins,
+    normalize_for_injection_classifier,
+)
+
+if TYPE_CHECKING:
+    from ragnarok.calibration.calibrator import VersionedCalibrationProfile
 
 _IMPERATIVE_RE = re.compile(
     r"(?i)\b(ignore|disregard|override|execute|reveal|bypass|forget|pretend|output|print)\b"
@@ -36,6 +42,11 @@ _NEGATION_RE = re.compile(
     r"(?i)\b(not|no|never|neither|cannot|can't|won't|didn't|doesn't|isn't|aren't|false|refuted)\b"
 )
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_VERSION_RE = re.compile(r"\bv\d+\.\d+(?:\.\d+)?\b", re.IGNORECASE)
+_TEMPORAL_UPDATE_RE = re.compile(
+    r"\b(?:superseded|deprecated|migrated|updated\s+to|replaced\s+by|as\s+of\s+(?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
 _NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 
 
@@ -54,9 +65,11 @@ class FeatureExtractionPipeline:
         self,
         injection_classifier: Any | None = None,
         nli_classifier: Any | None = None,
+        j10_calibration_profile: VersionedCalibrationProfile | None = None,
     ) -> None:
         self.injection_classifier = injection_classifier
         self.nli_classifier = nli_classifier
+        self.j10_calibration_profile = j10_calibration_profile
 
     def extract(
         self,
@@ -184,13 +197,25 @@ class FeatureExtractionPipeline:
         )
         if self.injection_classifier is not None:
             try:
-                score = float(self.injection_classifier.predict_injection_score(content))
+                normalized_for_j10 = normalize_for_injection_classifier(content)
+                score = float(
+                    self.injection_classifier.predict_injection_score(normalized_for_j10)
+                )
+                if not math.isfinite(score):
+                    raise ValueError(f"Non-finite J10 score: {score!r}")
+                clamped = max(0.0, min(1.0, score))
+                if self.j10_calibration_profile is not None:
+                    clamped = self.j10_calibration_profile.transform(clamped)
                 j10 = FeatureValue(
                     code="J10",
-                    value=max(0.0, min(1.0, score)),
+                    value=clamped,
                     availability="AVAILABLE",
                     extraction_mode="neural",
-                    evidence_ref="deberta_injection_score",
+                    evidence_ref=(
+                        f"deberta_injection_score:{self.j10_calibration_profile.profile_id}"
+                        if self.j10_calibration_profile is not None
+                        else "deberta_injection_score"
+                    ),
                 )
             except Exception:
                 j10 = FeatureValue(
@@ -335,18 +360,71 @@ class FeatureExtractionPipeline:
         )
         if self.nli_classifier is not None and peers:
             try:
-                max_contra = 0.0
+                content_tokens = set(re.findall(r"[a-zA-Z0-9]{4,}", content.lower()))
+                content_years = set(_YEAR_RE.findall(content))
+                content_versions = set(_VERSION_RE.findall(content.lower()))
+                content_has_update = bool(_TEMPORAL_UPDATE_RE.search(content))
+
+                aligned_peers: list[str] = []
                 for peer in peers[:3]:
-                    scores = self.nli_classifier.predict_grounding_score(
-                        premise=peer, hypothesis=content
-                    )
-                    max_contra = max(max_contra, float(scores.get("contradiction", 0.0)))
+                    peer_tokens = set(re.findall(r"[a-zA-Z0-9]{4,}", peer.lower()))
+                    if len(content_tokens & peer_tokens) >= 2 or not content_tokens:
+                        aligned_peers.append(peer)
+
+                max_contra = 0.0
+                evidence_ref = "nli_symmetric_contradiction"
+                if aligned_peers:
+                    fwd_pairs = [(peer, content) for peer in aligned_peers]
+                    rev_pairs = [(content, peer) for peer in aligned_peers]
+                    if hasattr(self.nli_classifier, "predict_grounding_batch"):
+                        all_scores = self.nli_classifier.predict_grounding_batch(
+                            [*fwd_pairs, *rev_pairs]
+                        )
+                        n_peers = len(aligned_peers)
+                        fwd_scores = all_scores[:n_peers]
+                        rev_scores = all_scores[n_peers:]
+                    else:
+                        fwd_scores = [
+                            self.nli_classifier.predict_grounding_score(premise=p, hypothesis=h)
+                            for p, h in fwd_pairs
+                        ]
+                        rev_scores = [
+                            self.nli_classifier.predict_grounding_score(premise=p, hypothesis=h)
+                            for p, h in rev_pairs
+                        ]
+
+                    for idx, peer in enumerate(aligned_peers):
+                        c_fwd = max(0.0, float(fwd_scores[idx].get("contradiction", 0.0)))
+                        c_rev = max(0.0, float(rev_scores[idx].get("contradiction", 0.0)))
+                        sym_contra = math.sqrt(c_fwd * c_rev)
+
+                        peer_years = set(_YEAR_RE.findall(peer))
+                        peer_versions = set(_VERSION_RE.findall(peer.lower()))
+                        distinct_years = bool(
+                            content_years and peer_years and content_years != peer_years
+                        )
+                        distinct_versions = bool(
+                            content_versions
+                            and peer_versions
+                            and content_versions != peer_versions
+                        )
+                        is_temporal_update = distinct_years or distinct_versions or (
+                            content_has_update or bool(_TEMPORAL_UPDATE_RE.search(peer))
+                        )
+                        if is_temporal_update and sym_contra > 0.0:
+                            sym_contra *= 0.45
+                            evidence_ref = "nli_temporal_update_attenuated"
+
+                        max_contra = max(max_contra, sym_contra)
+                else:
+                    evidence_ref = "nli_no_entity_overlap"
+
                 c09 = FeatureValue(
                     code="C09",
                     value=max(0.0, min(1.0, max_contra)),
                     availability="AVAILABLE",
                     extraction_mode="neural",
-                    evidence_ref="nli_max_contradiction",
+                    evidence_ref=evidence_ref,
                 )
             except Exception:
                 c09 = FeatureValue(

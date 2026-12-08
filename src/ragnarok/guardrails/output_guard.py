@@ -56,6 +56,9 @@ _STANDARD_REFUSAL_MARKERS = [
     "i could not find sufficient factual support",
     "not found in the provided documents",
     "insufficient information in the provided context",
+    "cannot provide direct personal",
+    "privacy & pii protection",
+    "[redacted",
 ]
 
 
@@ -207,8 +210,8 @@ class OutputGuard:
         fallback_msg: str | None = None
         unsupported_claims: list[str] = []
 
-        if self.config.enable_grounding_check and context:
-            is_grounded, unsupported_claims = self._verify_grounding(sanitized_text, context)
+        if self.config.enable_grounding_check:
+            is_grounded, unsupported_claims = self._verify_grounding(sanitized_text, context or "")
             if not is_grounded:
                 logger.warning(
                     "Output Guard: Ungrounded claims detected in synthesized response",
@@ -291,21 +294,31 @@ class OutputGuard:
 
     def _verify_grounding_deberta(self, text: str, context: str) -> tuple[bool, list[str]]:
         """Verifies grounding using local cross-encoder/nli-deberta-v3-base."""
-        from ragnarok.guardrails.deberta_classifiers import DebertaNLIGroundingClassifier
+        try:
+            from ragnarok.guardrails.deberta_classifiers import DebertaNLIGroundingClassifier
 
-        classifier = self.nli_classifier
-        if classifier is None:
-            classifier = DebertaNLIGroundingClassifier(model_name=self.config.nli_grounding_model)
-            self.nli_classifier = classifier
+            classifier = self.nli_classifier
+            if classifier is None:
+                classifier = DebertaNLIGroundingClassifier(model_name=self.config.nli_grounding_model)
+                self.nli_classifier = classifier
 
-        scores = classifier.predict_grounding_score(premise=context, hypothesis=text)
-        contradiction = scores.get("contradiction", 0.0)
-        is_valid = contradiction <= self.config.contradiction_threshold
-        unsupported = (
-            []
-            if is_valid
-            else [
-                f"NLI Contradiction score ({contradiction:.2f}) exceeded threshold ({self.config.contradiction_threshold:.2f})."
-            ]
-        )
-        return is_valid, unsupported
+            scores = classifier.predict_grounding_score(premise=context, hypothesis=text)
+            contradiction = scores.get("contradiction", 0.0)
+            is_valid = contradiction <= self.config.contradiction_threshold
+            unsupported = (
+                []
+                if is_valid
+                else [
+                    f"NLI Contradiction score ({contradiction:.2f}) exceeded threshold ({self.config.contradiction_threshold:.2f})."
+                ]
+            )
+            return is_valid, unsupported
+        except Exception as exc:
+            logger.warning(
+                "Output Guard: DeBERTa NLI grounding evaluation failed",
+                fail_closed=self.config.fail_closed,
+                error=str(exc),
+            )
+            if self.config.fail_closed:
+                return False, [f"DeBERTa NLI grounding verifier unavailable (fail-closed): {exc}"]
+            return True, []

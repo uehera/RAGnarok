@@ -9,7 +9,24 @@ Formulates generation prompts adhering to strict factual grounding contracts:
 
 from __future__ import annotations
 
+import re
+
 from ragnarok.context.contract import AssembledContextPayload
+from ragnarok.retrieval.multihop import is_temporal_query
+
+_SYNTHESIS_QUERY_RE = re.compile(
+    r"\b(?:compar\w*|versus|vs\.?|differ\w*|between|both|relationship|impact|cause|"
+    r"migrated?|changed?|updated?|superseded|before|after|when|latest|current)\b",
+    flags=re.IGNORECASE,
+)
+
+MULTIHOP_TEMPORAL_ADDENDUM = (
+    "\n8. Multi-Document & Temporal Synthesis: When multiple [Source N] blocks provide "
+    "complementary facts, synthesize them into a unified answer citing each contributing source "
+    "(e.g., [1], [2]). When sources report dates, versions, or updates over time, order events "
+    "chronologically and treat explicitly newer or superseding updates as the current state while "
+    "citing both baseline and update sources."
+)
 
 REFUSAL_MESSAGE = "I cannot find sufficient information in the provided documents."
 
@@ -74,7 +91,18 @@ def build_generation_messages(
 
     user_content = format_user_prompt(query=query, context_text=context_text)
 
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    effective_system_prompt = system_prompt
+    multi_doc_context = (
+        isinstance(context, AssembledContextPayload)
+        and len({b.document_id for b in context.context_blocks}) >= 2
+    )
+    if (
+        system_prompt == DEFAULT_GROUNDED_SYSTEM_PROMPT
+        and (is_temporal_query(query) or bool(_SYNTHESIS_QUERY_RE.search(query)) or multi_doc_context)
+    ):
+        effective_system_prompt = f"{system_prompt.rstrip()}\n{MULTIHOP_TEMPORAL_ADDENDUM}"
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": effective_system_prompt}]
 
     # Prepend up to 6 recent conversation history turns (3 user/assistant pairs)
     if history:

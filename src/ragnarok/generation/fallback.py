@@ -39,7 +39,7 @@ class DefaultLiteLLMStreamingClient:
     Supports local runners (Ollama, vLLM) and cloud providers (Groq, OpenAI, Anthropic).
     """
 
-    async def stream_completion(
+    async def stream_raw_chunks(
         self,
         model: str,
         messages: list[dict[str, str]],
@@ -47,7 +47,7 @@ class DefaultLiteLLMStreamingClient:
         max_tokens: int = 1500,
         timeout_seconds: float = 15.0,
         **kwargs: Any,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[Any]:
         import litellm
 
         litellm.suppress_debug_info = True
@@ -64,6 +64,25 @@ class DefaultLiteLLMStreamingClient:
         )
 
         async for chunk in cast(Any, response):
+            yield chunk
+
+    async def stream_completion(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        temperature: float = 0.1,
+        max_tokens: int = 1500,
+        timeout_seconds: float = 15.0,
+        **kwargs: Any,
+    ) -> AsyncIterator[str]:
+        async for chunk in self.stream_raw_chunks(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+            **kwargs,
+        ):
             if hasattr(chunk, "choices") and chunk.choices:
                 delta = getattr(chunk.choices[0], "delta", None)
                 if delta:

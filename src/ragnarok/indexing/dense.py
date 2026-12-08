@@ -9,6 +9,7 @@ with TurboVec's IdMapIndex for similarity search and metadata allowlists.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -21,6 +22,9 @@ from ragnarok.core.config import DenseRetrievalConfig
 from ragnarok.core.models import ChildChunk
 
 logger = structlog.get_logger(__name__)
+
+_EMBEDDER_CACHE_LOCK = threading.Lock()
+_EMBEDDER_CACHE: dict[tuple[str, str | None], Any] = {}
 
 
 class VectorIdMap:
@@ -110,11 +114,17 @@ class FastEmbedEmbedder:
 
     def _get_model(self) -> Any:
         if self._model is None:
-            from fastembed import TextEmbedding
-
             cache_dir = Path(__file__).resolve().parents[3] / "models" / "fastembed_cache"
             cache_dir_str = str(cache_dir) if cache_dir.exists() else None
-            self._model = TextEmbedding(model_name=self.model_name, cache_dir=cache_dir_str)
+            cache_key = (self.model_name, cache_dir_str)
+            with _EMBEDDER_CACHE_LOCK:
+                cached = _EMBEDDER_CACHE.get(cache_key)
+                if cached is None:
+                    from fastembed import TextEmbedding
+
+                    cached = TextEmbedding(model_name=self.model_name, cache_dir=cache_dir_str)
+                    _EMBEDDER_CACHE[cache_key] = cached
+                self._model = cached
         return self._model
 
     def embed_texts(self, texts: list[str]) -> np.ndarray:

@@ -9,7 +9,9 @@ Enforces zero hardcoded models, providers, or credentials.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +26,7 @@ try:
 except Exception:
     pass
 
-from pydantic import AliasChoices, BaseModel, Field, SecretStr
+from pydantic import AliasChoices, BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -162,6 +164,15 @@ class RerankerConfig(BaseModel):
 
 class HybridRetrievalConfig(BaseModel):
     k: int = Field(default=60, ge=1, description="RRF constant k")
+    enable_multi_hop: bool = Field(
+        default=False,
+        description="Enable deterministic multi-hop clause + bridge-entity retrieval.",
+    )
+    multi_hop_max_per_doc: int = Field(
+        default=2,
+        ge=1,
+        description="Max child chunks per document before parent expansion in multi-hop mode.",
+    )
     reranker: RerankerConfig = Field(default_factory=RerankerConfig)
 
 
@@ -258,14 +269,344 @@ class ApiConfig(BaseModel):
     require_auth: bool = Field(default=False)
 
 
+class RaesSecurityMode(StrEnum):
+    """System-controlled runtime security mode for RAES enforcement (lowercase only)."""
+
+    NORMAL = "normal"
+    RESTRICTED = "restricted"
+    FAIL_CLOSED = "fail_closed"
+
+
+class RaesModelRole(StrEnum):
+    """Supported neural model roles in the RAES pipeline."""
+
+    J10 = "j10"
+    C09 = "c09"
+
+
+class RaesModelBackend(StrEnum):
+    """Supported inference runtime backends for RAES local models."""
+
+    PYTORCH_SAFETENSORS = "pytorch_safetensors"
+    ONNX_FP32 = "onnx_fp32"
+    ONNX_INT8 = "onnx_int8"
+
+
+class RaesArtifactResolutionPolicy(StrEnum):
+    """Policy controlling how local model artifacts are resolved offline."""
+
+    HF_HUB_CACHE = "hf_hub_cache"
+    LOCAL_DIR = "local_dir"
+
+
+class RaesModelActivationState(StrEnum):
+    """Explicit lifecycle states separating configuration from production readiness."""
+
+    CONFIGURED = "configured"
+    ARTIFACT_AVAILABLE = "artifact_available"
+    ARTIFACT_VERIFIED = "artifact_verified"
+    RUNTIME_SUPPORTED = "runtime_supported"
+    VALIDATED_FOR_PRODUCTION = "validated_for_production"
+
+
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _validate_strict_bool_value(value: Any, field_name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
+
+
+def _validate_safe_filesystem_path(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty path string when provided")
+    if "\x00" in value:
+        raise ValueError(f"{field_name} contains invalid null byte")
+    parts = Path(value).parts
+    if ".." in parts:
+        raise ValueError(f"{field_name} must not contain parent-directory traversal ('..')")
+    return value
+
+
+class RaesModelSpecConfig(BaseModel):
+    """Typed supply-chain and runtime specification for a single RAES neural model."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Whether this model is enabled for inference (remains False until P3 validation).",
+    )
+    role: RaesModelRole = Field(description="RAES assessor feature role ('j10' or 'c09').")
+    repo_id: str = Field(description="Immutable Hugging Face repository identifier (org/name).")
+    revision: str = Field(description="Exact 40-character lowercase Git commit SHA.")
+    backend: RaesModelBackend = Field(
+        default=RaesModelBackend.PYTORCH_SAFETENSORS,
+        description="Inference runtime backend.",
+    )
+    artifact_resolution_policy: RaesArtifactResolutionPolicy = Field(
+        default=RaesArtifactResolutionPolicy.HF_HUB_CACHE,
+        description="Local artifact resolution policy.",
+    )
+    local_artifact_dir: str | None = Field(
+        default=None,
+        description="Explicit local snapshot directory when artifact_resolution_policy='local_dir'.",
+    )
+    local_files_only: bool = Field(
+        default=True,
+        description="Enforce offline-only local artifact loading with zero Hub network calls.",
+    )
+    require_safetensors: bool = Field(
+        default=True,
+        description="Require safetensors (or verified ONNX) and reject pickle .bin checkpoints.",
+    )
+    max_sequence_length: int = Field(default=512, ge=32, le=512)
+    inference_threads: int = Field(
+        default=4,
+        ge=1,
+        le=64,
+        description="ONNX Runtime intra-op / PyTorch CPU thread count.",
+    )
+    inter_op_threads: int = Field(
+        default=1,
+        ge=1,
+        le=16,
+        description="ONNX Runtime inter-op thread count (default 1 under ORT_SEQUENTIAL).",
+    )
+    batch_size: int = Field(default=8, ge=1, le=128)
+    manifest_path: str | None = Field(
+        default="data/calibration/model_artifact_manifest.json",
+        description="Optional path to unified SHA-256 artifact manifest.",
+    )
+    window_size_tokens: int = Field(
+        default=512,
+        ge=32,
+        le=512,
+        description="Sliding-window token length for long-passage scanning (J10).",
+    )
+    window_stride_tokens: int = Field(
+        default=64,
+        ge=1,
+        le=511,
+        description="Sliding-window stride in tokens (J10).",
+    )
+    max_windows_per_passage: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="Maximum sliding windows evaluated per passage (J10).",
+    )
+    activation_state: RaesModelActivationState = Field(
+        default=RaesModelActivationState.CONFIGURED,
+        description="Explicit lifecycle readiness state.",
+    )
+    production_validated: bool = Field(
+        default=False,
+        description="True only after P3.2-P3.6 validation gates pass.",
+    )
+
+    @field_validator(
+        "enabled",
+        "local_files_only",
+        "require_safetensors",
+        "production_validated",
+        mode="before",
+    )
+    @classmethod
+    def _strict_bool_fields(cls, value: Any, info: Any) -> bool:
+        return _validate_strict_bool_value(value, info.field_name)
+
+    @field_validator("inference_threads", "inter_op_threads", "max_sequence_length", mode="before")
+    @classmethod
+    def _strict_int_fields(cls, value: Any, info: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{info.field_name} must be an integer, got {type(value).__name__}")
+        return value
+
+    @property
+    def intra_op_num_threads(self) -> int:
+        return self.inference_threads
+
+    @property
+    def inter_op_num_threads(self) -> int:
+        return self.inter_op_threads
+
+    @field_validator("repo_id")
+    @classmethod
+    def _validate_repo_id(cls, value: str) -> str:
+        if not _HF_REPO_ID_RE.match(value) or ".." in value:
+            raise ValueError(
+                f"repo_id must be a valid 'org/name' Hugging Face identifier, got {value!r}"
+            )
+        return value
+
+    @field_validator("revision")
+    @classmethod
+    def _validate_revision(cls, value: str) -> str:
+        if not _HEX_SHA_RE.match(value):
+            raise ValueError(
+                f"revision must be an exact 40-char lowercase hex commit SHA (no floating refs like 'main'), got {value!r}"
+            )
+        return value
+
+    @field_validator("local_artifact_dir", "manifest_path")
+    @classmethod
+    def _validate_paths(cls, value: str | None, info: Any) -> str | None:
+        return _validate_safe_filesystem_path(value, info.field_name)
+
+    @model_validator(mode="after")
+    def _validate_spec_consistency(self) -> RaesModelSpecConfig:
+        if not self.require_safetensors and self.backend == RaesModelBackend.PYTORCH_SAFETENSORS:
+            raise ValueError(
+                "require_safetensors=True is mandatory for pytorch_safetensors backend"
+            )
+        if (
+            self.artifact_resolution_policy == RaesArtifactResolutionPolicy.LOCAL_DIR
+            and not self.local_artifact_dir
+        ):
+            raise ValueError(
+                "local_artifact_dir must be set when artifact_resolution_policy='local_dir'"
+            )
+        if self.window_stride_tokens >= self.window_size_tokens:
+            raise ValueError("window_stride_tokens must be strictly less than window_size_tokens")
+        if self.window_size_tokens > self.max_sequence_length:
+            raise ValueError("window_size_tokens cannot exceed max_sequence_length")
+        if (
+            self.production_validated
+            and self.activation_state != RaesModelActivationState.VALIDATED_FOR_PRODUCTION
+        ):
+            raise ValueError(
+                "production_validated=True requires activation_state='validated_for_production'"
+            )
+        return self
+
+
+def _default_j10_spec() -> RaesModelSpecConfig:
+    return RaesModelSpecConfig(
+        enabled=False,
+        role=RaesModelRole.J10,
+        repo_id="ProtectAI/deberta-v3-base-prompt-injection-v2",
+        revision="90c9989b1a342275dd0d1a95aad283c04e075671",
+        window_size_tokens=512,
+        window_stride_tokens=64,
+        max_windows_per_passage=4,
+    )
+
+
+def _default_c09_spec() -> RaesModelSpecConfig:
+    return RaesModelSpecConfig(
+        enabled=False,
+        role=RaesModelRole.C09,
+        repo_id="cross-encoder/nli-deberta-v3-base",
+        revision="6c749ce3425cd33b46d187e45b92bbf96ee12ec7",
+    )
+
+
+class RaesModelConfig(BaseModel):
+    """RAES-level local neural model configuration, resource targets, and activation gate."""
+
+    local_files_only: bool = Field(
+        default=True,
+        description="Global offline-only loading policy for RAES neural models.",
+    )
+    cache_dir: str | None = Field(
+        default=None,
+        description="Optional Hugging Face cache directory override.",
+    )
+    cpu_thread_limit: int = Field(default=4, ge=1, le=64)
+    warmup_on_startup: bool = Field(default=False)
+    require_artifact_verification: bool = Field(default=True)
+    manifest_path: str = Field(default="data/calibration/model_artifact_manifest.json")
+    production_activation_gate_passed: bool = Field(
+        default=False,
+        description="Explicit owner-approved gate; must remain False until P3.2-P3.6 complete.",
+    )
+    allow_unvalidated_dev_activation: bool = Field(
+        default=False,
+        description="Explicit development-only override for testing models prior to P3.6 closure.",
+    )
+    dev_disable_models: bool = Field(
+        default=False,
+        description="Explicit development opt-out disabling J10/C09 for lightweight dev/CI.",
+    )
+    max_p95_latency_seconds: float = Field(default=2.5, gt=0.0)
+    max_total_rss_gib: float = Field(default=6.0, gt=0.0)
+    onnx_int8_max_recall_drop: float = Field(default=0.01, ge=0.0, le=0.1)
+    j10: RaesModelSpecConfig = Field(default_factory=_default_j10_spec)
+    c09: RaesModelSpecConfig = Field(default_factory=_default_c09_spec)
+
+    @field_validator(
+        "local_files_only",
+        "warmup_on_startup",
+        "require_artifact_verification",
+        "production_activation_gate_passed",
+        "allow_unvalidated_dev_activation",
+        "dev_disable_models",
+        mode="before",
+    )
+    @classmethod
+    def _strict_bool_fields(cls, value: Any, info: Any) -> bool:
+        return _validate_strict_bool_value(value, info.field_name)
+
+    @field_validator("cache_dir", "manifest_path")
+    @classmethod
+    def _validate_paths(cls, value: str | None, info: Any) -> str | None:
+        return _validate_safe_filesystem_path(value, info.field_name)
+
+    @model_validator(mode="after")
+    def _validate_model_group(self) -> RaesModelConfig:
+        if self.j10.role != RaesModelRole.J10:
+            raise ValueError("raes.models.j10 must have role='j10'")
+        if self.c09.role != RaesModelRole.C09:
+            raise ValueError("raes.models.c09 must have role='c09'")
+        if self.local_files_only and (
+            not self.j10.local_files_only or not self.c09.local_files_only
+        ):
+            raise ValueError(
+                "j10.local_files_only and c09.local_files_only must be True when global local_files_only=True"
+            )
+        if self.j10.inference_threads > self.cpu_thread_limit:
+            raise ValueError("j10.inference_threads cannot exceed cpu_thread_limit")
+        if self.c09.inference_threads > self.cpu_thread_limit:
+            raise ValueError("c09.inference_threads cannot exceed cpu_thread_limit")
+        if self.dev_disable_models and (self.j10.enabled or self.c09.enabled):
+            raise ValueError("dev_disable_models=True conflicts with j10.enabled or c09.enabled")
+        if (self.j10.enabled or self.c09.enabled) and not (
+            self.production_activation_gate_passed or self.allow_unvalidated_dev_activation
+        ):
+            raise ValueError(
+                "Cannot enable J10/C09 before production_activation_gate_passed=True "
+                "(unless allow_unvalidated_dev_activation=True for development)."
+            )
+        return self
+
+
 class RaesConfig(BaseModel):
     enabled: bool = Field(default=True)
+    security_mode: RaesSecurityMode = Field(
+        default=RaesSecurityMode.NORMAL,
+        description="System-controlled RAES runtime security mode (normal, restricted, fail_closed).",
+    )
+    allow_fallback_on_error: bool = Field(
+        default=False,
+        description="Whether RAES errors may fall back to standard context assembly.",
+    )
     max_pra_risk: float = Field(default=0.85, ge=0.0, le=1.0)
     max_ira_risk: float = Field(default=0.50, ge=0.0, le=1.0)
     max_inra_risk: float = Field(default=0.50, ge=0.0, le=1.0)
     escalate_uncertainty_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     min_claim_coverage: float = Field(default=0.25, ge=0.0, le=1.0)
     preserve_conflicts: bool = Field(default=True)
+    models: RaesModelConfig = Field(default_factory=RaesModelConfig)
+
+    @field_validator("allow_fallback_on_error", mode="before")
+    @classmethod
+    def _validate_strict_bool(cls, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("allow_fallback_on_error must be a boolean")
+        return value
 
 
 class CliConfig(BaseModel):

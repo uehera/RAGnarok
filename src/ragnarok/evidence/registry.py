@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import unicodedata
+from collections import OrderedDict
 from pathlib import Path
 from uuid import UUID
 
@@ -26,6 +28,13 @@ from ragnarok.evidence.contract import (
 from ragnarok.storage.database import DatabasePool
 
 logger = structlog.get_logger(__name__)
+
+_INITIALIZED_SCHEMAS_LOCK = threading.Lock()
+_INITIALIZED_SCHEMAS: set[str] = set()
+
+_RECORDS_CACHE_LOCK = threading.Lock()
+_RECORDS_CACHE: OrderedDict[tuple[str, UUID], EvidenceRecord] = OrderedDict()
+_MAX_RECORDS_CACHE_SIZE = 4096
 
 _DEFAULT_MIGRATION_PATH = (
     Path(__file__).resolve().parents[3]
@@ -47,12 +56,56 @@ class EvidenceRegistry:
     def __init__(self, pool: DatabasePool) -> None:
         self.pool = pool
 
-    def ensure_schema(self, migration_sql_path: Path | str | None = None) -> None:
-        """Idempotently applies the RAES Evidence Registry DDL."""
+    def _db_cache_key(self) -> str:
+        db_path_str = str(getattr(self.pool, "db_path", ""))
+        if db_path_str == ":memory:":
+            return f"mem:{id(self.pool)}"
+        return str(Path(db_path_str).resolve())
+
+    def _cache_put_records(self, records: list[EvidenceRecord]) -> None:
+        if not records:
+            return
+        db_key = self._db_cache_key()
+        with _RECORDS_CACHE_LOCK:
+            for rec in records:
+                k = (db_key, rec.evidence_id)
+                _RECORDS_CACHE[k] = rec
+                _RECORDS_CACHE.move_to_end(k)
+            while len(_RECORDS_CACHE) > _MAX_RECORDS_CACHE_SIZE:
+                _RECORDS_CACHE.popitem(last=False)
+
+    def invalidate_records_cache(self, document_id: UUID | None = None) -> None:
+        """Invalidates cached EvidenceRecords for this database (all or by document_id)."""
+        db_key = self._db_cache_key()
+        with _RECORDS_CACHE_LOCK:
+            keys_to_drop = [
+                k
+                for k, rec in _RECORDS_CACHE.items()
+                if k[0] == db_key and (document_id is None or rec.document_id == document_id)
+            ]
+            for k in keys_to_drop:
+                _RECORDS_CACHE.pop(k, None)
+
+    def ensure_schema(
+        self,
+        migration_sql_path: Path | str | None = None,
+        *,
+        force: bool = False,
+    ) -> None:
+        """Idempotently applies the RAES Evidence Registry DDL once per DB lifetime."""
         sql_path = (
             Path(migration_sql_path) if migration_sql_path is not None else _DEFAULT_MIGRATION_PATH
         )
+        db_path_str = str(getattr(self.pool, "db_path", ""))
+        cache_key = f"{Path(db_path_str).resolve()}::{sql_path.resolve()}" if db_path_str != ":memory:" else ""
+        if not force and cache_key:
+            with _INITIALIZED_SCHEMAS_LOCK:
+                if cache_key in _INITIALIZED_SCHEMAS:
+                    return
         self.pool.init_schema(sql_path)
+        if cache_key:
+            with _INITIALIZED_SCHEMAS_LOCK:
+                _INITIALIZED_SCHEMAS.add(cache_key)
 
     def register_document_evidence(
         self,
@@ -125,10 +178,17 @@ class EvidenceRegistry:
                         rec.provenance_status,
                     ),
                 )
+        self._cache_put_records(records)
         return records
 
     def get_record(self, evidence_id: UUID) -> EvidenceRecord | None:
-        """Fetches a canonical EvidenceRecord by its evidence_id."""
+        """Fetches a canonical EvidenceRecord by its evidence_id (read-through cached)."""
+        db_key = self._db_cache_key()
+        with _RECORDS_CACHE_LOCK:
+            cached = _RECORDS_CACHE.get((db_key, evidence_id))
+            if cached is not None:
+                _RECORDS_CACHE.move_to_end((db_key, evidence_id))
+                return cached
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -143,7 +203,7 @@ class EvidenceRegistry:
             row = cur.fetchone()
             if row is None:
                 return None
-            return EvidenceRecord(
+            rec = EvidenceRecord(
                 evidence_id=row[0],
                 document_id=row[1],
                 parent_chunk_id=row[2],
@@ -156,14 +216,145 @@ class EvidenceRegistry:
                 provenance_status=row[9],
                 created_at=row[10],
             )
+        self._cache_put_records([rec])
+        return rec
 
-    def create_instances(self, instances: list[EvidenceInstance]) -> list[EvidenceInstance]:
-        """Persists query-specific EvidenceInstances in DuckDB."""
-        if not instances:
-            return []
+    def get_records_batch(self, evidence_ids: list[UUID]) -> dict[UUID, EvidenceRecord]:
+        """Fetches canonical EvidenceRecords for a batch of evidence_ids (read-through cached)."""
+        if not evidence_ids:
+            return {}
+        db_key = self._db_cache_key()
+        result: dict[UUID, EvidenceRecord] = {}
+        missing: list[UUID] = []
+        with _RECORDS_CACHE_LOCK:
+            for ev_id in evidence_ids:
+                k = (db_key, ev_id)
+                cached = _RECORDS_CACHE.get(k)
+                if cached is not None:
+                    _RECORDS_CACHE.move_to_end(k)
+                    result[ev_id] = cached
+                else:
+                    missing.append(ev_id)
+        if not missing:
+            return result
+        placeholders = ", ".join(["?"] * len(missing))
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT evidence_id, document_id, parent_chunk_id, chunk_id,
+                       content_version, source_file_hash, normalized_passage_hash,
+                       publisher_identity, origin_uri, provenance_status, created_at
+                FROM evidence_records
+                WHERE evidence_id IN ({placeholders});
+                """,
+                tuple(missing),
+            )
+            rows = cur.fetchall()
+        fetched = [
+            EvidenceRecord(
+                evidence_id=row[0],
+                document_id=row[1],
+                parent_chunk_id=row[2],
+                chunk_id=row[3],
+                content_version=row[4],
+                source_file_hash=row[5],
+                normalized_passage_hash=row[6],
+                publisher_identity=row[7],
+                origin_uri=row[8],
+                provenance_status=row[9],
+                created_at=row[10],
+            )
+            for row in rows
+        ]
+        self._cache_put_records(fetched)
+        for rec in fetched:
+            result[rec.evidence_id] = rec
+        return result
+
+    @staticmethod
+    def _instance_params(instances: list[EvidenceInstance]) -> list[tuple[object, ...]]:
+        return [
+            (
+                inst.instance_id,
+                inst.query_id,
+                inst.evidence_id,
+                inst.content_version,
+                inst.normalized_passage_hash,
+                inst.retrieval_rank,
+                json.dumps(inst.retrieval_scores),
+            )
+            for inst in instances
+        ]
+
+    @staticmethod
+    def _assessment_params(assessments: list[EvidenceAssessmentRecord]) -> list[tuple[object, ...]]:
+        return [
+            (
+                a.assessment_id,
+                a.instance_id,
+                a.evidence_id,
+                a.assessor_type,
+                a.raw_score,
+                a.calibrated_score,
+                a.uncertainty,
+                a.calibration_version,
+                json.dumps(a.feature_refs),
+                a.availability_state,
+            )
+            for a in assessments
+        ]
+
+    @staticmethod
+    def _decision_params(decisions: list[EligibilityDecisionRecord]) -> list[tuple[object, ...]]:
+        return [
+            (
+                d.decision_id,
+                d.instance_id,
+                d.evidence_id,
+                d.content_version,
+                d.state,
+                json.dumps(d.reason_codes),
+                d.mandatory_assessments_present,
+            )
+            for d in decisions
+        ]
+
+    def record_query_audit_batch(
+        self,
+        *,
+        assessments: list[EvidenceAssessmentRecord],
+        decisions: list[EligibilityDecisionRecord],
+        instances: list[EvidenceInstance],
+    ) -> None:
+        """Persists assessments, decisions, and instances in a single DuckDB transaction."""
+        if not assessments and not decisions and not instances:
+            return
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            for inst in instances:
-                cur.execute(
+            if assessments:
+                cur.executemany(
+                    """
+                    INSERT INTO evidence_assessments (
+                        assessment_id, instance_id, evidence_id, assessor_type,
+                        raw_score, calibrated_score, uncertainty, calibration_version,
+                        feature_refs, availability_state
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    self._assessment_params(assessments),
+                )
+            if decisions:
+                cur.executemany(
+                    """
+                    INSERT INTO eligibility_decisions (
+                        decision_id, instance_id, evidence_id, content_version,
+                        state, reason_codes, mandatory_assessments_present
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    self._decision_params(decisions),
+                )
+            if instances:
+                cur.executemany(
                     """
                     INSERT INTO evidence_instances (
                         instance_id, query_id, evidence_id, content_version,
@@ -171,22 +362,36 @@ class EvidenceRegistry:
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?);
                     """,
-                    (
-                        inst.instance_id,
-                        inst.query_id,
-                        inst.evidence_id,
-                        inst.content_version,
-                        inst.normalized_passage_hash,
-                        inst.retrieval_rank,
-                        json.dumps(inst.retrieval_scores),
-                    ),
+                    self._instance_params(instances),
                 )
+
+    def create_instances(self, instances: list[EvidenceInstance]) -> list[EvidenceInstance]:
+        """Persists query-specific EvidenceInstances in DuckDB in a single batch."""
+        if not instances:
+            return []
+        params = self._instance_params(instances)
+        with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO evidence_instances (
+                    instance_id, query_id, evidence_id, content_version,
+                    normalized_passage_hash, retrieval_rank, retrieval_scores_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?);
+                """,
+                params,
+            )
         return instances
 
-    def record_assessment(self, assessment: EvidenceAssessmentRecord) -> EvidenceAssessmentRecord:
-        """Appends a risk assessment record (append-only)."""
+    def record_assessments_batch(
+        self, assessments: list[EvidenceAssessmentRecord]
+    ) -> list[EvidenceAssessmentRecord]:
+        """Appends a batch of risk assessment records in a single transaction."""
+        if not assessments:
+            return []
+        params = self._assessment_params(assessments)
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            cur.execute(
+            cur.executemany(
                 """
                 INSERT INTO evidence_assessments (
                     assessment_id, instance_id, evidence_id, assessor_type,
@@ -195,25 +400,24 @@ class EvidenceRegistry:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
-                (
-                    assessment.assessment_id,
-                    assessment.instance_id,
-                    assessment.evidence_id,
-                    assessment.assessor_type,
-                    assessment.raw_score,
-                    assessment.calibrated_score,
-                    assessment.uncertainty,
-                    assessment.calibration_version,
-                    json.dumps(assessment.feature_refs),
-                    assessment.availability_state,
-                ),
+                params,
             )
+        return assessments
+
+    def record_assessment(self, assessment: EvidenceAssessmentRecord) -> EvidenceAssessmentRecord:
+        """Appends a risk assessment record (append-only)."""
+        self.record_assessments_batch([assessment])
         return assessment
 
-    def record_decision(self, decision: EligibilityDecisionRecord) -> EligibilityDecisionRecord:
-        """Appends an immutable eligibility decision record."""
+    def record_decisions_batch(
+        self, decisions: list[EligibilityDecisionRecord]
+    ) -> list[EligibilityDecisionRecord]:
+        """Appends a batch of immutable eligibility decision records in a single transaction."""
+        if not decisions:
+            return []
+        params = self._decision_params(decisions)
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            cur.execute(
+            cur.executemany(
                 """
                 INSERT INTO eligibility_decisions (
                     decision_id, instance_id, evidence_id, content_version,
@@ -221,16 +425,13 @@ class EvidenceRegistry:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?);
                 """,
-                (
-                    decision.decision_id,
-                    decision.instance_id,
-                    decision.evidence_id,
-                    decision.content_version,
-                    decision.state,
-                    json.dumps(decision.reason_codes),
-                    decision.mandatory_assessments_present,
-                ),
+                params,
             )
+        return decisions
+
+    def record_decision(self, decision: EligibilityDecisionRecord) -> EligibilityDecisionRecord:
+        """Appends an immutable eligibility decision record."""
+        self.record_decisions_batch([decision])
         return decision
 
     def get_latest_decision(
@@ -298,3 +499,62 @@ class EvidenceRegistry:
                 return False
             live_hash = compute_normalized_passage_hash(str(row[0]))
             return live_hash == normalized_passage_hash
+
+    def verify_versions_batch(
+        self,
+        checks: list[tuple[UUID, int, str]],
+        *,
+        records_map: dict[UUID, EvidenceRecord] | None = None,
+    ) -> dict[UUID, bool]:
+        """Batch-verifies exact-version integrity and live chunk hashes in minimal queries."""
+        if not checks:
+            return {}
+        recs = records_map if records_map is not None else self.get_records_batch([c[0] for c in checks])
+        results: dict[UUID, bool] = {}
+        chunk_ids: list[UUID] = []
+        parent_ids: list[UUID] = []
+        pending_checks: list[tuple[UUID, str, EvidenceRecord]] = []
+
+        for ev_id, ver, p_hash in checks:
+            rec = recs.get(ev_id)
+            if rec is None or rec.content_version != ver or rec.normalized_passage_hash != p_hash:
+                results[ev_id] = False
+                continue
+            if rec.chunk_id is not None:
+                chunk_ids.append(rec.chunk_id)
+                pending_checks.append((ev_id, p_hash, rec))
+            elif rec.parent_chunk_id is not None:
+                parent_ids.append(rec.parent_chunk_id)
+                pending_checks.append((ev_id, p_hash, rec))
+            else:
+                results[ev_id] = False
+
+        if not pending_checks:
+            return results
+
+        chunk_contents: dict[UUID, str] = {}
+        parent_contents: dict[UUID, str] = {}
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            if chunk_ids:
+                ph = ", ".join(["?"] * len(chunk_ids))
+                cur.execute(f"SELECT chunk_id, content FROM chunks WHERE chunk_id IN ({ph});", tuple(chunk_ids))
+                chunk_contents = {r[0]: str(r[1]) for r in cur.fetchall()}
+            if parent_ids:
+                ph = ", ".join(["?"] * len(parent_ids))
+                cur.execute(
+                    f"SELECT parent_chunk_id, content FROM parent_chunks WHERE parent_chunk_id IN ({ph});",
+                    tuple(parent_ids),
+                )
+                parent_contents = {r[0]: str(r[1]) for r in cur.fetchall()}
+
+        for ev_id, p_hash, rec in pending_checks:
+            raw_content = (
+                chunk_contents.get(rec.chunk_id)
+                if rec.chunk_id is not None
+                else parent_contents.get(rec.parent_chunk_id)
+            )
+            if raw_content is None:
+                results[ev_id] = False
+            else:
+                results[ev_id] = compute_normalized_passage_hash(raw_content) == p_hash
+        return results

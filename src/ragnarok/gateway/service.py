@@ -8,7 +8,8 @@ CLI query, CLI chat REPL, and Self-RAG direct parametric generation).
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import hmac
+import os
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -18,6 +19,7 @@ from rich.console import Console
 
 from ragnarok.context.contract import AssembledContextPayload
 from ragnarok.core.config import AppConfig, load_config
+from ragnarok.core.exceptions import RaesFallbackBlockedError, RaesUnavailableError
 from ragnarok.evidence.registry import EvidenceRegistry, compute_normalized_passage_hash
 from ragnarok.gateway.contract import (
     GatewayEvidenceBundle,
@@ -25,6 +27,7 @@ from ragnarok.gateway.contract import (
     GatewaySecurityViolation,
     GenerationGatewayRequest,
     GenerationGatewayResult,
+    compute_evidence_snapshot_hash,
 )
 from ragnarok.generation.citations import resolve_citations
 from ragnarok.generation.contract import GenerationResponse, LatencyMetrics, TokenUsage
@@ -95,10 +98,8 @@ class UniversalGenerationGateway:
     ) -> GatewayEvidenceBundle:
         """Builds a GatewayEvidenceBundle from an AssembledContextPayload."""
         items: list[GatewayEvidenceItem] = []
-        hash_parts: list[str] = []
         for block in context_payload.context_blocks:
             p_hash = compute_normalized_passage_hash(block.content)
-            hash_parts.append(f"{block.parent_chunk_id}:{p_hash}")
             items.append(
                 GatewayEvidenceItem(
                     evidence_id=block.parent_chunk_id,
@@ -109,11 +110,37 @@ class UniversalGenerationGateway:
                     version_valid=True,
                 )
             )
-        snapshot_hash = hashlib.sha256("|".join(hash_parts).encode("utf-8")).hexdigest()
+        snapshot_hash = compute_evidence_snapshot_hash(items, context_payload.context_blocks)
         return GatewayEvidenceBundle(
             context_payload=context_payload,
             items=items,
             version_snapshot_hash=snapshot_hash,
+        )
+
+    @staticmethod
+    def build_unverified_bundle_from_context(
+        context_payload: AssembledContextPayload,
+    ) -> GatewayEvidenceBundle:
+        """Builds an explicitly unverified bundle for non-RAES or authorized fallback paths."""
+        items: list[GatewayEvidenceItem] = []
+        for block in context_payload.context_blocks:
+            p_hash = compute_normalized_passage_hash(block.content)
+            items.append(
+                GatewayEvidenceItem(
+                    evidence_id=block.parent_chunk_id,
+                    content_version=1,
+                    normalized_passage_hash=p_hash,
+                    admitted=False,
+                    selected=True,
+                    version_valid=False,
+                )
+            )
+        snapshot_hash = compute_evidence_snapshot_hash(items, context_payload.context_blocks)
+        return GatewayEvidenceBundle(
+            context_payload=context_payload,
+            items=items,
+            version_snapshot_hash=snapshot_hash,
+            raes_verified=False,
         )
 
     def verify_request(self, request: GenerationGatewayRequest) -> tuple[int, bool, bool]:
@@ -130,6 +157,14 @@ class UniversalGenerationGateway:
                 "grounded_rag mode requires a verified GatewayEvidenceBundle."
             )
 
+        if not request.evidence_bundle.raes_verified:
+            if not request.allow_unverified_context:
+                raise GatewaySecurityViolation(
+                    "Unverified evidence bundle blocked at Universal Generation Gateway."
+                )
+            selected_unverified = [item for item in request.evidence_bundle.items if item.selected]
+            return len(selected_unverified), False, False
+
         selected_items = [item for item in request.evidence_bundle.items if item.selected]
         for item in selected_items:
             if not item.admitted:
@@ -141,14 +176,20 @@ class UniversalGenerationGateway:
                     f"Version-invalid evidence item {item.evidence_id} blocked at Universal Generation Gateway."
                 )
 
-        # Verify passage hashes against context_blocks
+        # Verify passage hashes against context_blocks and 1:1 structural correspondence
+        context_blocks = request.evidence_bundle.context_payload.context_blocks
         block_hashes = {
             block.parent_chunk_id: compute_normalized_passage_hash(block.content)
-            for block in request.evidence_bundle.context_payload.context_blocks
+            for block in context_blocks
         }
+        selected_ids = {item.evidence_id for item in selected_items}
         for item in selected_items:
             actual_hash = block_hashes.get(item.evidence_id)
-            if actual_hash is not None and actual_hash != item.normalized_passage_hash:
+            if actual_hash is None:
+                raise GatewaySecurityViolation(
+                    f"Missing context block for selected evidence {item.evidence_id}."
+                )
+            if actual_hash != item.normalized_passage_hash:
                 raise GatewaySecurityViolation(
                     f"Content tampering detected for evidence {item.evidence_id}: hash mismatch."
                 )
@@ -159,6 +200,28 @@ class UniversalGenerationGateway:
             ):
                 raise GatewaySecurityViolation(
                     f"EvidenceRegistry exact-version validation failed for {item.evidence_id} v{item.content_version}."
+                )
+
+        for block in context_blocks:
+            if block.parent_chunk_id not in selected_ids:
+                raise GatewaySecurityViolation(
+                    f"Unexpected context block {block.parent_chunk_id} not in selected evidence items."
+                )
+
+        if request.evidence_bundle.items and not request.evidence_bundle.version_snapshot_hash:
+            raise GatewaySecurityViolation(
+                "Missing version_snapshot_hash for non-empty RAES-verified evidence bundle."
+            )
+
+        if request.evidence_bundle.version_snapshot_hash:
+            expected_snapshot = compute_evidence_snapshot_hash(
+                request.evidence_bundle.items, context_blocks
+            )
+            if not hmac.compare_digest(
+                request.evidence_bundle.version_snapshot_hash, expected_snapshot
+            ):
+                raise GatewaySecurityViolation(
+                    "Aggregate evidence snapshot integrity check failed: version_snapshot_hash mismatch."
                 )
 
         return len(selected_items), True, True
@@ -238,16 +301,9 @@ class UniversalGenerationGateway:
         raw_text = "".join(buffer_chunks)
 
         # Layer 1 secret/PII redaction without grounding check (no corpus context)
-        orig_grounding = self.output_guard.config.enable_grounding_check
-        try:
-            self.output_guard.config = self.output_guard.config.model_copy(
-                update={"enable_grounding_check": False}
-            )
-            decision = self.output_guard.validate(text=raw_text, context=None)
-        finally:
-            self.output_guard.config = self.output_guard.config.model_copy(
-                update={"enable_grounding_check": orig_grounding}
-            )
+        guard_cfg = self.output_guard.config.model_copy(update={"enable_grounding_check": False})
+        direct_guard = OutputGuard(config=guard_cfg)
+        decision = direct_guard.validate(text=raw_text, context=None)
 
         return GenerationResponse(
             query=request.query,
@@ -367,3 +423,69 @@ class UniversalGenerationGateway:
                 version_valid_all=version_valid_all,
             ),
         }
+
+
+def get_active_evidence_registry(config: AppConfig) -> EvidenceRegistry:
+    """Resolves the active EvidenceRegistry sharing the configured DatabasePool."""
+    try:
+        from ragnarok.storage.database import get_db_pool
+
+        db_url = os.getenv("DATABASE_URL", config.secrets.database_url)
+        pool = get_db_pool(db_url)
+        registry = EvidenceRegistry(pool)
+        registry.ensure_schema()
+        return registry
+    except Exception as exc:
+        raise RaesUnavailableError(
+            "Active EvidenceRegistry is unavailable for gateway verification.",
+            context={"component": "EvidenceRegistry", "error_type": type(exc).__name__},
+        ) from exc
+
+
+def resolve_gateway_bundle_and_registry(
+    context_payload: AssembledContextPayload,
+    config: AppConfig,
+    *,
+    evidence_registry: EvidenceRegistry | None = None,
+) -> tuple[GatewayEvidenceBundle, EvidenceRegistry | None, bool]:
+    """
+    Resolves the GatewayEvidenceBundle and active EvidenceRegistry for API/CLI paths.
+    Never fabricates a RAES-verified bundle from raw context.
+    """
+    telemetry = getattr(context_payload, "raes_telemetry", None)
+    fallback_used = bool(isinstance(telemetry, dict) and telemetry.get("fallback_used"))
+    existing_bundle = getattr(context_payload, "gateway_bundle", None)
+
+    if existing_bundle is not None:
+        if existing_bundle.raes_verified and existing_bundle.items and evidence_registry is None:
+            evidence_registry = get_active_evidence_registry(config)
+        return existing_bundle, evidence_registry, False
+
+    if not context_payload.context_blocks:
+        return (
+            GatewayEvidenceBundle(
+                context_payload=context_payload,
+                items=[],
+                raes_verified=False,
+            ),
+            evidence_registry,
+            True,
+        )
+
+    if config.raes.enabled and not fallback_used:
+        raise RaesFallbackBlockedError(
+            "Missing RAES-verified GatewayEvidenceBundle while RAES is enabled.",
+            context={"security_mode": config.raes.security_mode.value},
+        )
+
+    if fallback_used and not config.raes.allow_fallback_on_error:
+        raise RaesFallbackBlockedError(
+            "Unverified fallback context blocked because allow_fallback_on_error is disabled.",
+            context={"security_mode": config.raes.security_mode.value},
+        )
+
+    return (
+        UniversalGenerationGateway.build_unverified_bundle_from_context(context_payload),
+        evidence_registry,
+        True,
+    )

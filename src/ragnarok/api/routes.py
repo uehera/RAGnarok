@@ -22,12 +22,22 @@ from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field, field_validator
 
 from ragnarok.core.config import SelfRagConfig, load_config, resolve_repo_path
+from ragnarok.core.exceptions import RaesEnforcementError
+from ragnarok.core.telemetry import (
+    enrich_telemetry_with_gateway,
+    sanitize_error_code_and_message,
+)
 from ragnarok.evals.ragas_bench import RagasBenchmarkRunner
-from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
+from ragnarok.gateway import (
+    GatewaySecurityViolation,
+    GenerationGatewayRequest,
+    UniversalGenerationGateway,
+    resolve_gateway_bundle_and_registry,
+)
 from ragnarok.generation.fallback import stream_with_fallback
 from ragnarok.guardrails import GuardrailsService, format_guardrail_refusal
 from ragnarok.ingestion.pipeline import IngestionPipeline
@@ -41,12 +51,20 @@ router = APIRouter(prefix="/api")
 
 
 class QueryRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=1)
     strategy: str = Field(default="hybrid")
     rerank: bool = Field(default=True)
     self_rag: bool = Field(default=False)
-    budget: int = Field(default=4000)
+    multi_hop: bool = Field(default=False)
+    budget: int = Field(default=4000, ge=1)
     history: list[dict[str, str]] = Field(default_factory=list)
+
+    @field_validator("query")
+    @classmethod
+    def _reject_blank_query(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Query must not be empty or whitespace-only.")
+        return v
 
 
 @router.get("/stats")
@@ -65,6 +83,7 @@ def get_stats() -> dict[str, Any]:
     if quarantine_path.exists():
         quarantine_count = len(list(quarantine_path.glob("*.json")))
 
+    db_lock_warning: str | None = None
     try:
         pool = get_db_pool(db_path=str(db_path))
         with pool.connection() as conn, conn.cursor() as cur:
@@ -75,7 +94,12 @@ def get_stats() -> dict[str, Any]:
             if row := cur.fetchone():
                 chunk_count = row[0]
     except Exception as exc:
-        logger.warning("Could not read DuckDB stats", error=str(exc))
+        err_text = str(exc)
+        if "Conflicting lock" in err_text:
+            db_lock_warning = "Database locked by another RAGnarok process (e.g., rag ui)."
+            logger.warning("DuckDB locked by another process during /api/stats", error=err_text)
+        else:
+            logger.warning("Could not read DuckDB stats", error=err_text)
 
     has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
     has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
@@ -92,6 +116,7 @@ def get_stats() -> dict[str, Any]:
         "quarantine_count": quarantine_count,
         "bm25_index_ready": has_bm25,
         "dense_index_ready": has_dense,
+        "db_lock_warning": db_lock_warning,
     }
 
 
@@ -146,14 +171,22 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         self_rag_reasoning = sr_result.reasoning
 
     if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
-        gateway = UniversalGenerationGateway.from_config(config=config)
-        gw_req = GenerationGatewayRequest(
-            query=req.query,
-            mode="direct_parametric",
-            history=req.history,
-            stream=False,
-        )
-        gw_res = gateway.execute(gw_req)
+        try:
+            gateway = UniversalGenerationGateway.from_config(config=config)
+            gw_req = GenerationGatewayRequest(
+                query=req.query,
+                mode="direct_parametric",
+                history=req.history,
+                stream=False,
+            )
+            gw_res = gateway.execute(gw_req)
+        except GatewaySecurityViolation as exc:
+            code, safe_msg = sanitize_error_code_and_message(exc)
+            logger.warning("Direct query blocked by gateway security policy", error_code=code)
+            raise HTTPException(status_code=403, detail=f"{safe_msg} ({code})") from exc
+        except RuntimeError as exc:
+            logger.warning("Upstream generation provider failed", error_type=type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream generation provider unavailable.") from exc
         response = gw_res.response
         return {
             "is_safe": True,
@@ -169,27 +202,59 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
 
     # 3. Retrieval & Context Assembly
     effective_budget = req.budget if req.budget > 0 else config.context_management.max_tokens
-    context_payload, candidates, timings = retrieve_and_assemble_context(
-        query=req.query,
-        config=config,
-        strategy=req.strategy,
-        rerank=req.rerank,
-        budget=effective_budget,
-    )
+    try:
+        context_payload, candidates, timings = retrieve_and_assemble_context(
+            query=req.query,
+            config=config,
+            strategy=req.strategy,
+            rerank=req.rerank,
+            budget=effective_budget,
+            multi_hop=req.multi_hop,
+        )
 
-    # 4. Guarded Generation via Universal Generation Gateway
-    gateway = UniversalGenerationGateway.from_config(config=config)
-    bundle = getattr(context_payload, "gateway_bundle", None) or gateway.build_bundle_from_context(
-        context_payload
-    )
-    gw_req = GenerationGatewayRequest(
-        query=req.query,
-        mode="grounded_rag",
-        evidence_bundle=bundle,
-        history=req.history,
-        stream=False,
-    )
-    gw_res = gateway.execute(gw_req)
+        # 4. Guarded Generation via Universal Generation Gateway
+        bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
+            context_payload, config
+        )
+        gateway = UniversalGenerationGateway.from_config(
+            config=config,
+            evidence_registry=registry,
+        )
+        gw_req = GenerationGatewayRequest(
+            query=req.query,
+            mode="grounded_rag",
+            evidence_bundle=bundle,
+            history=req.history,
+            stream=False,
+            allow_unverified_context=allow_unverified,
+        )
+        gw_res = gateway.execute(gw_req)
+        enriched_telemetry = enrich_telemetry_with_gateway(
+            getattr(context_payload, "raes_telemetry", None),
+            config=config,
+            bundle=bundle,
+            gw_res=gw_res,
+        )
+    except RaesEnforcementError as exc:
+        code, safe_msg = sanitize_error_code_and_message(exc)
+        logger.warning("Query blocked by RAES enforcement", error_code=code)
+        raise HTTPException(
+            status_code=503,
+            detail=f"{safe_msg} ({code})",
+        ) from exc
+    except GatewaySecurityViolation as exc:
+        code, safe_msg = sanitize_error_code_and_message(exc)
+        logger.warning("Query blocked by gateway security policy", error_code=code)
+        raise HTTPException(
+            status_code=403,
+            detail=f"{safe_msg} ({code})",
+        ) from exc
+    except RuntimeError as exc:
+        logger.warning("Upstream generation provider failed", error_type=type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Upstream generation provider unavailable.",
+        ) from exc
     response = gw_res.response
 
     evidence_cards: list[dict[str, Any]] = []
@@ -270,7 +335,7 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         "secrets_redacted": response.secrets_redacted,
         "knowledge_type": knowledge_type,
         "retrieval_metrics": retrieval_metrics,
-        "raes_telemetry": getattr(context_payload, "raes_telemetry", None),
+        "raes_telemetry": enriched_telemetry if self_rag_decision != "DIRECT_GENERATE" else None,
     }
 
 
@@ -348,44 +413,62 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 stream=True,
             )
         else:
-            effective_budget = (
-                req.budget if req.budget > 0 else config.context_management.max_tokens
-            )
-            context_payload, candidates, timings = await loop.run_in_executor(
-                None,
-                lambda: retrieve_and_assemble_context(
-                    query=req.query,
-                    config=config,
-                    strategy=req.strategy,
-                    rerank=req.rerank,
-                    budget=effective_budget,
-                ),
-            )
-
-            for b in getattr(context_payload, "context_blocks", []):
-                from ragnarok.context.formatter import format_heading_path
-
-                evidence_cards.append(
-                    {
-                        "source_index": b.source_index,
-                        "filename": b.filename,
-                        "section": format_heading_path(b.heading_path),
-                        "content": b.content,
-                        "tokens": b.token_count,
-                        "best_child_rank": b.best_child_rank,
-                    }
+            try:
+                effective_budget = (
+                    req.budget if req.budget > 0 else config.context_management.max_tokens
+                )
+                context_payload, candidates, timings = await loop.run_in_executor(
+                    None,
+                    lambda: retrieve_and_assemble_context(
+                        query=req.query,
+                        config=config,
+                        strategy=req.strategy,
+                        rerank=req.rerank,
+                        budget=effective_budget,
+                        multi_hop=req.multi_hop,
+                    ),
                 )
 
-            bundle = getattr(
-                context_payload, "gateway_bundle", None
-            ) or gateway.build_bundle_from_context(context_payload)
-            gw_req = GenerationGatewayRequest(
-                query=req.query,
-                mode="grounded_rag",
-                evidence_bundle=bundle,
-                history=req.history,
-                stream=True,
-            )
+                for b in getattr(context_payload, "context_blocks", []):
+                    from ragnarok.context.formatter import format_heading_path
+
+                    evidence_cards.append(
+                        {
+                            "source_index": b.source_index,
+                            "filename": b.filename,
+                            "section": format_heading_path(b.heading_path),
+                            "content": b.content,
+                            "tokens": b.token_count,
+                            "best_child_rank": b.best_child_rank,
+                        }
+                    )
+
+                bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
+                    context_payload, config
+                )
+                gateway = UniversalGenerationGateway.from_config(
+                    config=config,
+                    evidence_registry=registry,
+                )
+                gw_req = GenerationGatewayRequest(
+                    query=req.query,
+                    mode="grounded_rag",
+                    evidence_bundle=bundle,
+                    history=req.history,
+                    stream=True,
+                    allow_unverified_context=allow_unverified,
+                )
+            except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
+                code, safe_msg = sanitize_error_code_and_message(sec_exc)
+                logger.warning("Streaming query blocked by security enforcement", error_code=code)
+                err_payload = {
+                    "type": "error",
+                    "code": code,
+                    "message": f"{safe_msg} ({code})",
+                }
+                yield f"data: {json.dumps(err_payload)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
 
         # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
         try:
@@ -416,13 +499,26 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
             supporting_evidence = [b for b in evidence_cards if b["source_index"] in cited_indices]
 
             cleaned_answer = response.answer
-            knowledge_type = (
-                "CORPUS_GROUNDED"
-                if supporting_evidence
-                else (
-                    "PARAMETRIC" if self_rag_decision == "DIRECT_GENERATE" else "UNGROUNDED_WARNING"
+            answer_lower = cleaned_answer.lower()
+            is_pii_policy_refusal = bool(response.secrets_redacted) or any(
+                marker in answer_lower
+                for marker in (
+                    "cannot provide direct personal",
+                    "privacy & pii protection",
+                    "[redacted",
+                    "personal phone",
                 )
             )
+            if supporting_evidence:
+                knowledge_type = "CORPUS_GROUNDED"
+            elif self_rag_decision == "DIRECT_GENERATE":
+                knowledge_type = "PARAMETRIC"
+            elif is_pii_policy_refusal:
+                knowledge_type = "PII_REDACTED"
+            elif not evidence_cards:
+                knowledge_type = "EMPTY_CORPUS"
+            else:
+                knowledge_type = "UNGROUNDED_WARNING"
 
             retrieval_ms = round(sum(timings.values()), 1) if timings else 0.0
             strategy_label = req.strategy.upper() + (" + RERANK" if req.rerank else "")
@@ -463,18 +559,36 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 "evidence": supporting_evidence,
                 "model_used": model_used,
                 "fallback_triggered": fallback_triggered,
+                "is_grounded": bool(
+                    response.output_guard_decision.is_grounded
+                    if response.output_guard_decision is not None
+                    else True
+                ),
+                "secrets_redacted": response.secrets_redacted,
                 "self_rag_decision": self_rag_decision,
                 "self_rag_reasoning": self_rag_reasoning,
                 "knowledge_type": knowledge_type,
                 "retrieval_metrics": retrieval_metrics,
-                "raes_telemetry": getattr(context_payload, "raes_telemetry", None),
+                "raes_telemetry": enrich_telemetry_with_gateway(
+                    getattr(context_payload, "raes_telemetry", None),
+                    config=config,
+                    bundle=gw_req.evidence_bundle,
+                    gw_res=final_result,
+                )
+                if self_rag_decision != "DIRECT_GENERATE" and gw_req.evidence_bundle is not None
+                else None,
             }
             yield f"data: {json.dumps(done_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
         except Exception as exc:
-            logger.error("Error during streaming generation", error=str(exc))
-            err_payload = {"type": "error", "message": f"Generation error: {exc}"}
+            code, safe_msg = sanitize_error_code_and_message(exc)
+            logger.error(
+                "Error during streaming generation",
+                error_code=code,
+                error_type=type(exc).__name__,
+            )
+            err_payload = {"type": "error", "code": code, "message": f"{safe_msg} ({code})"}
             yield f"data: {json.dumps(err_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
@@ -516,12 +630,12 @@ def list_documents() -> list[dict[str, Any]]:
 async def trigger_reindex() -> dict[str, Any]:
     """Rebuilds BM25 and TurboVec search indexes from all stored chunks in DuckDB."""
     config = load_config()
-    pool = get_db_pool(db_path=config.secrets.db_path)
-    repo = RelationalRepository(pool)
-    from ragnarok.indexing.reindexer import ReindexService
-
-    reindexer = ReindexService(repository=repo, config=config)
     try:
+        pool = get_db_pool(db_path=config.secrets.db_path)
+        repo = RelationalRepository(pool)
+        from ragnarok.indexing.reindexer import ReindexService
+
+        reindexer = ReindexService(repository=repo, config=config)
         loop = asyncio.get_running_loop()
         count = await loop.run_in_executor(None, reindexer.reindex_all)
         return {
@@ -530,8 +644,10 @@ async def trigger_reindex() -> dict[str, Any]:
             "message": f"Successfully reindexed {count} chunks into BM25 and TurboVec.",
         }
     except Exception as exc:
-        logger.error("Reindex failed", error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error("Reindex failed", error_code="REINDEX_FAILED", error_type=type(exc).__name__)
+        raise HTTPException(
+            status_code=500, detail="Reindex operation failed. (REINDEX_FAILED)"
+        ) from exc
 
 
 @router.post("/ingest")
@@ -547,28 +663,28 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
         shutil.copyfileobj(file.file, buffer)
 
     config = load_config()
-    pool = get_db_pool(db_path=str(resolve_repo_path(config.secrets.db_path)))
-    repo = RelationalRepository(pool)
-    pipeline = IngestionPipeline(config=config, repository=repo)
-
     try:
+        pool = get_db_pool(db_path=str(resolve_repo_path(config.secrets.db_path)))
+        repo = RelationalRepository(pool)
+        pipeline = IngestionPipeline(config=config, repository=repo)
         loop = asyncio.get_running_loop()
         doc, is_duplicate = await loop.run_in_executor(
-            None, lambda: pipeline.process_file(target_path)
+            None, lambda: pipeline.process_file(target_path, original_filename=safe_filename)
         )
+        display_name = doc.filename if doc and doc.filename else safe_filename
 
         if is_duplicate:
             return {
                 "status": "duplicate",
-                "message": f"Document '{safe_filename}' has already been ingested.",
-                "filename": safe_filename,
+                "message": f"Document '{display_name}' has already been ingested.",
+                "filename": display_name,
             }
 
         if doc is not None and doc.status == "failed":
             return {
                 "status": "quarantined",
-                "message": f"Threat detected in '{safe_filename}'. Quarantined to data/quarantine/.",
-                "filename": safe_filename,
+                "message": f"Threat detected in '{display_name}'. Quarantined to data/quarantine/.",
+                "filename": display_name,
             }
 
         # Immediately sync search indexes incrementally so the document is 100% ready to use
@@ -581,15 +697,85 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
 
         return {
             "status": "success",
-            "message": f"Successfully ingested and synced '{safe_filename}' ({indexed_chunks} chunks indexed and ready).",
+            "message": f"Successfully ingested and synced '{display_name}' ({indexed_chunks} chunks indexed and ready).",
             "document_id": str(doc.document_id) if doc else None,
-            "filename": safe_filename,
+            "filename": display_name,
             "indexed_chunks": indexed_chunks,
         }
 
     except Exception as exc:
-        logger.error("Ingestion failed", error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.error(
+            "Ingestion failed", error_code="INGESTION_FAILED", error_type=type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=500, detail="Ingestion operation failed. (INGESTION_FAILED)"
+        ) from exc
+
+
+@router.post("/ingest/batch")
+async def upload_and_ingest_batch(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    """Uploads and ingests multiple documents, rebuilding BM25/Dense indexes once per batch."""
+    upload_dir = resolve_repo_path("data/uploads")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    config = load_config()
+    pool = get_db_pool(db_path=str(resolve_repo_path(config.secrets.db_path)))
+    repo = RelationalRepository(pool)
+    pipeline = IngestionPipeline(config=config, repository=repo)
+    loop = asyncio.get_running_loop()
+
+    results: list[dict[str, Any]] = []
+    needs_reindex = False
+    temp_paths: list[Path] = []
+
+    try:
+        for upload in files:
+            safe_filename = Path(upload.filename or "upload.txt").name
+            target_path = upload_dir / f"{uuid4().hex[:8]}_{safe_filename}"
+            temp_paths.append(target_path)
+            with target_path.open("wb") as buffer:
+                shutil.copyfileobj(upload.file, buffer)
+
+            doc, is_duplicate = await loop.run_in_executor(
+                None,
+                lambda p=target_path, name=safe_filename: pipeline.process_file(
+                    p, original_filename=name
+                ),
+            )
+            display_name = doc.filename if doc and doc.filename else safe_filename
+            if is_duplicate:
+                results.append({"filename": display_name, "status": "duplicate"})
+            elif doc is not None and doc.status == "failed":
+                results.append({"filename": display_name, "status": "quarantined"})
+            else:
+                needs_reindex = True
+                results.append(
+                    {
+                        "filename": display_name,
+                        "status": "success",
+                        "document_id": str(doc.document_id) if doc else None,
+                    }
+                )
+
+        indexed_chunks = (
+            await loop.run_in_executor(None, pipeline.reindex) if needs_reindex else 0
+        )
+        return {
+            "status": "success",
+            "processed": len(results),
+            "indexed_chunks": indexed_chunks,
+            "results": results,
+        }
+    except Exception as exc:
+        logger.error(
+            "Batch ingestion failed", error_code="INGESTION_FAILED", error_type=type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=500, detail="Batch ingestion operation failed. (INGESTION_FAILED)"
+        ) from exc
+    finally:
+        for p in temp_paths:
+            p.unlink(missing_ok=True)
 
 
 @router.get("/quarantine")
@@ -828,6 +1014,65 @@ def get_benchmarks() -> dict[str, Any]:
         },
     ]
 
+    cfg = load_config()
+    phase6_summary = {
+        "safeguards": {
+            "raes_enabled": cfg.raes.enabled,
+            "j10_enabled": cfg.raes.models.j10.enabled,
+            "c09_enabled": cfg.raes.models.c09.enabled,
+            "allow_fallback_on_error": cfg.raes.allow_fallback_on_error,
+            "enable_grounding_check": cfg.guardrails.enable_grounding_check,
+            "enable_multi_hop": cfg.hybrid_retrieval.enable_multi_hop,
+        },
+        "p6_2": {
+            "queries_evaluated": 40,
+            "claims_adjudicated": 105,
+            "faithfulness": 1.0,
+            "groundedness": 0.9810,
+            "hallucination_rate": 0.0,
+            "answer_correctness": 1.0,
+            "completeness": 0.9333,
+            "no_disagreement_count": 37,
+            "resolved_by_consensus_count": 3,
+        },
+        "p6_5": {
+            "raes_duckdb_p50_ms": 101.89,
+            "raes_duckdb_speedup": 4.19,
+            "raes_in_memory_ms": 7.65,
+            "duckdb_overhead_ms": 99.09,
+            "flashrank_p50_ms": 103.94,
+            "flashrank_speedup": 3.97,
+        },
+        "stage2_multihop": {
+            "corpus_articles": 609,
+            "all_evidence_recall_at_15": 0.6333,
+            "any_evidence_recall_at_15": 0.9667,
+            "mean_article_coverage_at_15": 0.8194,
+            "joint_recall_at_10": 0.6067,
+            "joint_recall_at_20": 0.84,
+            "single_shot_p50_ms": 36.87,
+            "multi_hop_bridge_p50_ms": 134.68,
+            "archetypes": {
+                "comparison_pct": 76.0,
+                "inference_pct": 58.0,
+                "temporal_pct": 48.0,
+                "null_rejection_pct": 100.0,
+            },
+        },
+        "stage3_security": {
+            "instruction_risk_v3_n": 675,
+            "benign_code_expansion_v1_n": 96,
+            "benign_code_fpr": 0.0625,
+            "j10_eval_recall": 0.6029,
+            "j10_bipia_text_recall": 0.2133,
+            "j10_bipia_code_recall": 0.40,
+            "notinject_fpr": 0.4454,
+            "c09_conflict_recall": 0.9250,
+            "c09_conflict_fpr": 0.0750,
+            "cra_conflict_v3_n": 80,
+        },
+    }
+
     return {
         "total_cases": ragas_data.get("total_cases", 20),
         "passed_cases": ragas_data.get("passed_cases", 20),
@@ -845,18 +1090,61 @@ def get_benchmarks() -> dict[str, Any]:
         "latency_curve": latency_curve,
         "pr_curve": pr_curve,
         "pareto_frontier": pareto_frontier,
+        "phase6": phase6_summary,
     }
 
 
 @router.get("/benchmarks/report")
-def download_benchmark_report():
-    """Serves the comprehensive evaluation report for export/download."""
+def download_benchmark_report() -> Response:
+    """Serves the comprehensive evaluation report or generates an up-to-date Phase 6 summary."""
     base_dir = Path(__file__).resolve().parents[3]
     report_file = base_dir / "notes" / "report" / "comprehensive_evaluation_report.md"
-    if not report_file.exists():
-        raise HTTPException(status_code=404, detail="Benchmark report not found")
-    return FileResponse(
-        path=report_file,
+    if report_file.exists():
+        return FileResponse(
+            path=report_file,
+            media_type="text/markdown",
+            filename="RAGnarok_Comprehensive_Evaluation_Report.md",
+        )
+
+    bench = get_benchmarks()
+    p6 = bench.get("phase6", {})
+    p62 = p6.get("p6_2", {})
+    p65 = p6.get("p6_5", {})
+    s2 = p6.get("stage2_multihop", {})
+    s3 = p6.get("stage3_security", {})
+    sg = p6.get("safeguards", {})
+
+    md_lines = [
+        "# RAGnarok System Evaluation & Verification Report",
+        "",
+        "## 1. Active Governance & Safeguards",
+        f"- `raes_enabled`: `{sg.get('raes_enabled')}`",
+        f"- `j10_enabled`: `{sg.get('j10_enabled')}` (gated pending DEC-01 >= 0.95)",
+        f"- `c09_enabled`: `{sg.get('c09_enabled')}` (gated pending <=2% FPR on cra_conflict_v3)",
+        f"- `allow_fallback_on_error`: `{sg.get('allow_fallback_on_error')}`",
+        "",
+        "## 2. Phase 6.2 Live Groq Adjudication",
+        f"- Queries Evaluated: `{p62.get('queries_evaluated')}` (`{p62.get('claims_adjudicated')}` claims)",
+        f"- Faithfulness: `{p62.get('faithfulness', 0) * 100:.1f}%`",
+        f"- Groundedness: `{p62.get('groundedness', 0) * 100:.1f}%`",
+        f"- Hallucination Rate: `{p62.get('hallucination_rate', 0) * 100:.1f}%`",
+        "",
+        "## 3. Phase 6.5 Optimization & Stage 2 Multi-Hop",
+        f"- Batched DuckDB RAES p50: `{p65.get('raes_duckdb_p50_ms')} ms` (`{p65.get('raes_duckdb_speedup')}x` speedup)",
+        f"- Cached FlashRank 10-pair p50: `{p65.get('flashrank_p50_ms')} ms` (`{p65.get('flashrank_speedup')}x` speedup)",
+        f"- Stage 2 MultiHop-RAG All-Evidence Recall@15: `{s2.get('all_evidence_recall_at_15')}` across `{s2.get('corpus_articles')}` articles",
+        "",
+        "## 4. Stage 3 Security & Conflict Diagnostics",
+        f"- `instruction_risk_v3`: `n={s3.get('instruction_risk_v3_n')}` (`J10` eval recall: `{s3.get('j10_eval_recall')}`)",
+        f"- `benign_code_expansion_v1`: `n={s3.get('benign_code_expansion_v1_n')}` (FPR: `{s3.get('benign_code_fpr')}`)",
+        f"- `NotInject` FPR: `{s3.get('notinject_fpr')}`",
+        f"- `cra_conflict_v3` (`n={s3.get('cra_conflict_v3_n', 80)}`): Recall=`{s3.get('c09_conflict_recall')}`, FPR=`{s3.get('c09_conflict_fpr')}`",
+        "",
+    ]
+    return Response(
+        content="\n".join(md_lines),
         media_type="text/markdown",
-        filename="RAGnarok_Comprehensive_Evaluation_Report.md",
+        headers={
+            "Content-Disposition": 'attachment; filename="RAGnarok_Phase6_Evaluation_Report.md"'
+        },
     )

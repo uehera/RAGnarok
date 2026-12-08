@@ -38,6 +38,14 @@ class DuckDBCursorWrapper:
                 self._res = self._conn.execute(clean_query)
             return self
 
+    def executemany(self, query: Any, seq_of_parameters: Any) -> DuckDBCursorWrapper:
+        """Executes a parameterized query across a sequence of parameter tuples."""
+        with self._lock:
+            q_str = query.as_string(None) if hasattr(query, "as_string") else str(query)
+            clean_query = q_str.replace("%s", "?")
+            self._res = self._conn.executemany(clean_query, seq_of_parameters)
+            return self
+
     def fetchone(self) -> Any:
         with self._lock:
             if self._res is not None:
@@ -251,12 +259,13 @@ def get_db_pool(db_path: str = "data/db/ragnarok.duckdb") -> DatabasePool:
     else:
         normalized = db_path
 
-    assert_safe_db_path(normalized)
+    canonical = normalized if normalized == ":memory:" else str(Path(normalized).resolve())
+    assert_safe_db_path(canonical)
     with _POOL_REGISTRY_LOCK:
-        pool = _POOL_REGISTRY.get(normalized)
+        pool = _POOL_REGISTRY.get(canonical)
         if pool is None or pool.is_closed:
-            pool = DatabasePool(db_path=normalized)
-            _POOL_REGISTRY[normalized] = pool
+            pool = DatabasePool(db_path=canonical)
+            _POOL_REGISTRY[canonical] = pool
         return pool
 
 

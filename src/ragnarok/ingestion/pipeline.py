@@ -18,6 +18,7 @@ from uuid import UUID
 import structlog
 
 from ragnarok.core.config import AppConfig
+from ragnarok.core.exceptions import RaesUnavailableError
 from ragnarok.core.models import Document
 from ragnarok.evidence.registry import EvidenceRegistry
 from ragnarok.indexing.reindexer import ReindexService
@@ -88,7 +89,11 @@ class IngestionPipeline:
             )
         )
 
-    def process_file(self, file_path: Path) -> tuple[Document | None, bool]:
+    def process_file(
+        self,
+        file_path: Path,
+        original_filename: str | None = None,
+    ) -> tuple[Document | None, bool]:
         """
         Processes a single file through Stages 1 to 4:
         - Stages and calculates SHA-256 hash.
@@ -102,7 +107,10 @@ class IngestionPipeline:
         """
         # Stage 1: Validation, Deduplication & Staging
         staged_path = self.staging_service.stage_file(file_path)
-        result = self.staging_service.process_file(staged_path)
+        result = self.staging_service.process_file(
+            staged_path,
+            original_filename=original_filename,
+        )
 
         job_id: UUID | None = None
         if result.is_duplicate:
@@ -144,7 +152,7 @@ class IngestionPipeline:
         parent_chunks, child_chunks = self.chunker.chunk_markdown(
             markdown_content=markdown_content,
             document_id=doc_id,
-            source_name=file_path.name,
+            source_name=updated_doc.filename if updated_doc else (original_filename or file_path.name),
         )
 
         if not parent_chunks and not child_chunks:
@@ -192,6 +200,27 @@ class IngestionPipeline:
                     child_chunks=child_chunks,
                 )
             except Exception as reg_exc:
+                if self.config.raes.enabled:
+                    logger.error(
+                        "EvidenceRegistry registration failed while RAES is enabled",
+                        document_id=str(doc_id),
+                        error_type=type(reg_exc).__name__,
+                    )
+                    if job_id is not None:
+                        with contextlib.suppress(Exception):
+                            self.repository.update_job_stage(
+                                job_id=job_id,
+                                stage="failed",
+                                error_message="EvidenceRegistry registration failed",
+                                completed=True,
+                            )
+                    raise RaesUnavailableError(
+                        "EvidenceRegistry registration failed during document ingestion.",
+                        context={
+                            "document_id": str(doc_id),
+                            "error_type": type(reg_exc).__name__,
+                        },
+                    ) from reg_exc
                 logger.warning(
                     "EvidenceRegistry registration skipped",
                     document_id=str(doc_id),

@@ -8,6 +8,9 @@ Enforces zero orphaned records, cascading deletes, and unique ordering constrain
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
+from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
@@ -25,6 +28,10 @@ from ragnarok.storage.database import DatabasePool
 
 logger = structlog.get_logger(__name__)
 
+_PARENT_CACHE_LOCK = threading.Lock()
+_PARENT_CACHE: OrderedDict[tuple[str, UUID], ParentChunk] = OrderedDict()
+_MAX_PARENT_CACHE_SIZE = 4096
+
 
 class RelationalRepository:
     """
@@ -34,6 +41,33 @@ class RelationalRepository:
 
     def __init__(self, pool: DatabasePool) -> None:
         self.pool = pool
+
+    def _db_cache_key(self) -> str:
+        db_path_str = str(getattr(self.pool, "db_path", ""))
+        if db_path_str == ":memory:":
+            return f"mem:{id(self.pool)}"
+        return str(Path(db_path_str).resolve())
+
+    def _invalidate_parent_cache(
+        self,
+        *,
+        document_id: UUID | None = None,
+        parent_chunk_id: UUID | None = None,
+    ) -> None:
+        db_key = self._db_cache_key()
+        with _PARENT_CACHE_LOCK:
+            keys_to_drop = [
+                k
+                for k, p in _PARENT_CACHE.items()
+                if k[0] == db_key
+                and (
+                    (document_id is None and parent_chunk_id is None)
+                    or (document_id is not None and p.document_id == document_id)
+                    or (parent_chunk_id is not None and p.parent_chunk_id == parent_chunk_id)
+                )
+            ]
+            for k in keys_to_drop:
+                _PARENT_CACHE.pop(k, None)
 
     def get_document_by_checksum(self, checksum: str) -> Document | None:
         """Looks up a document by its cryptographic SHA-256 checksum."""
@@ -278,7 +312,9 @@ class RelationalRepository:
             cur.execute("DELETE FROM parent_chunks WHERE document_id = ?;", (document_id,))
             cur.execute("DELETE FROM processing_jobs WHERE document_id = ?;", (document_id,))
             cur.execute("DELETE FROM documents WHERE document_id = ?;", (document_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        self._invalidate_parent_cache(document_id=document_id)
+        return deleted
 
     def create_processing_job(
         self,
@@ -556,9 +592,23 @@ class RelationalRepository:
             }
 
     def get_parent_chunks_by_ids(self, parent_chunk_ids: list[UUID]) -> dict[UUID, ParentChunk]:
-        """Retrieves parent chunks matching a list of parent chunk UUIDs."""
+        """Retrieves parent chunks matching a list of parent chunk UUIDs (read-through cached)."""
         if not parent_chunk_ids:
             return {}
+        db_key = self._db_cache_key()
+        result: dict[UUID, ParentChunk] = {}
+        missing: list[UUID] = []
+        with _PARENT_CACHE_LOCK:
+            for pid in parent_chunk_ids:
+                k = (db_key, pid)
+                cached = _PARENT_CACHE.get(k)
+                if cached is not None:
+                    _PARENT_CACHE.move_to_end(k)
+                    result[pid] = cached
+                else:
+                    missing.append(pid)
+        if not missing:
+            return result
         with self.pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -566,19 +616,28 @@ class RelationalRepository:
                 FROM parent_chunks
                 WHERE parent_chunk_id = ANY(%s);
                 """,
-                (parent_chunk_ids,),
+                (missing,),
             )
             rows = cur.fetchall()
-            return {
-                row[0]: ParentChunk(
-                    parent_chunk_id=row[0],
-                    document_id=row[1],
-                    content=row[2],
-                    parent_index=row[3],
-                    heading_path=cast(list[str], row[4] or []),
-                )
-                for row in rows
-            }
+        fetched = [
+            ParentChunk(
+                parent_chunk_id=row[0],
+                document_id=row[1],
+                content=row[2],
+                parent_index=row[3],
+                heading_path=cast(list[str], row[4] or []),
+            )
+            for row in rows
+        ]
+        with _PARENT_CACHE_LOCK:
+            for p in fetched:
+                k = (db_key, p.parent_chunk_id)
+                _PARENT_CACHE[k] = p
+                _PARENT_CACHE.move_to_end(k)
+                result[p.parent_chunk_id] = p
+            while len(_PARENT_CACHE) > _MAX_PARENT_CACHE_SIZE:
+                _PARENT_CACHE.popitem(last=False)
+        return result
 
     def delete_parent_chunk(self, parent_chunk_id: UUID) -> bool:
         """
@@ -588,4 +647,6 @@ class RelationalRepository:
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             cur.execute("DELETE FROM chunks WHERE parent_chunk_id = ?;", (parent_chunk_id,))
             cur.execute("DELETE FROM parent_chunks WHERE parent_chunk_id = ?;", (parent_chunk_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        self._invalidate_parent_cache(parent_chunk_id=parent_chunk_id)
+        return deleted

@@ -615,6 +615,7 @@ class E02CompositeBaseline:
             history=history or [],
             stream=stream,
             render_live=False,
+            allow_unverified_context=True,
         )
         gen_result = await gateway.execute_async(req)
         return result, gen_result

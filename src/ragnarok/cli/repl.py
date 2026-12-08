@@ -70,6 +70,7 @@ class ReplSession:
         self.console = console if console is not None else Console()
         self.strategy: str = "hybrid"
         self.rerank_enabled: bool = True
+        self.multi_hop_enabled: bool = False
         self.history: list[dict[str, str]] = []
         self.query_count: int = 0
         self.last_query: str | None = None
@@ -87,11 +88,11 @@ class ReplSession:
         grid.add_row("Environment", "[bold white]RAGnarok Interactive Chat Shell[/bold white]")
         grid.add_row(
             "Mode",
-            "Grounded Conversational Q&A with Multi-Turn Memory & Citations",
+            "Grounded Conversational Q&A · Citations · RAES Evidence Governance",
         )
         grid.add_row(
             "Commands",
-            "/sources | /strategy <type> | /rerank <on|off> | /clear | /exit",
+            "/sources | /strategy <type> | /rerank <on|off> | /multihop <on|off> | /status | /clear | /exit",
         )
 
         panel = Panel(
@@ -129,6 +130,16 @@ class ReplSession:
             "/rerank <on|off>",
             "Override",
             "Toggle Cross-Encoder reranking",
+        )
+        help_table.add_row(
+            "/multihop <on|off>",
+            "Override",
+            "Toggle opt-in Multi-Hop entity bridge retrieval",
+        )
+        help_table.add_row(
+            "/status",
+            "Session",
+            "Show active retrieval overrides, RAES governance, and safeguard gates",
         )
         help_table.add_row(
             "/clear",
@@ -184,6 +195,17 @@ class ReplSession:
                 state = "enabled" if self.rerank_enabled else "disabled"
                 self.console.print(f"[green]✓[/green] Reranking {state}")
 
+        elif cmd == "/multihop":
+            if not args or args[0] not in ("on", "off"):
+                self.console.print("[yellow]Usage: /multihop <on|off>[/yellow]")
+            else:
+                self.multi_hop_enabled = args[0] == "on"
+                state = "enabled" if self.multi_hop_enabled else "disabled"
+                self.console.print(f"[green]✓[/green] Multi-hop bridge retrieval {state}")
+
+        elif cmd == "/status":
+            self._display_status()
+
         elif cmd == "/clear":
             self.history.clear()
             self.query_count = 0
@@ -196,11 +218,44 @@ class ReplSession:
 
         else:
             self.console.print(
-                f"[yellow]Unknown command: {cmd}. Available in chat: /sources, /strategy, /rerank, /clear, /exit.\n"
-                f"For developer tools (ingest, reindex, doctor, stats), use 'rag dev'.[/yellow]"
+                f"[yellow]Unknown command: {cmd}. Available in chat: "
+                f"/sources, /strategy, /rerank, /multihop, /status, /clear, /exit.\n"
+                f"For developer tools (ingest, reindex, doctor, stats, raes), use 'rag dev'.[/yellow]"
             )
 
         return True
+
+    def _display_status(self) -> None:
+        """Displays active REPL overrides and RAES safeguard gates."""
+        from ragnarok.core.config import load_config
+
+        cfg = load_config()
+        table = Table.grid(padding=(0, 2))
+        table.add_column(style="bold cyan", width=22)
+        table.add_column(style="white")
+        table.add_row("Retrieval Strategy", self.strategy)
+        table.add_row("Cross-Encoder Rerank", "on" if self.rerank_enabled else "off")
+        table.add_row("Multi-Hop Bridge", "on" if self.multi_hop_enabled else "off")
+        table.add_row(
+            "RAES Governance",
+            f"enabled={cfg.raes.enabled} · mode={cfg.raes.security_mode.value} · "
+            f"fallback={cfg.raes.allow_fallback_on_error}",
+        )
+        table.add_row(
+            "Classifier Gates",
+            f"j10.enabled={cfg.raes.models.j10.enabled} · "
+            f"c09.enabled={cfg.raes.models.c09.enabled} · "
+            f"grounding_check={cfg.guardrails.enable_grounding_check}",
+        )
+        table.add_row("Session Turns", str(self.query_count))
+        self.console.print(
+            Panel(
+                table,
+                title="[bold cyan]Session & RAES Status[/bold cyan]",
+                border_style="cyan",
+                padding=(1, 2),
+            )
+        )
 
     def _display_sources_list(self) -> None:
         """Displays a summary table of all context blocks from the last query."""
@@ -290,16 +345,29 @@ class ReplSession:
         self.query_count += 1
         self.last_query = query
 
-        try:
-            from ragnarok.core.config import load_config
-            from ragnarok.gateway import GenerationGatewayRequest, UniversalGenerationGateway
-            from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
+        from ragnarok.core.config import load_config
+        from ragnarok.core.exceptions import RaesEnforcementError
+        from ragnarok.core.telemetry import (
+            enrich_telemetry_with_gateway,
+            format_raes_audit_summary,
+            sanitize_error_code_and_message,
+        )
+        from ragnarok.gateway import (
+            GatewaySecurityViolation,
+            GenerationGatewayRequest,
+            UniversalGenerationGateway,
+            resolve_gateway_bundle_and_registry,
+        )
+        from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
 
+        try:
             config = load_config()
 
             self.console.print(
                 f"\n[bold cyan]RAGnarok[/bold cyan] [dim](strategy={self.strategy}, "
-                f"rerank={'on' if self.rerank_enabled else 'off'})[/dim]\n"
+                f"rerank={'on' if self.rerank_enabled else 'off'}, "
+                f"multihop={'on' if self.multi_hop_enabled else 'off'}, "
+                f"raes={'on' if config.raes.enabled else 'off'})[/dim]\n"
             )
 
             # 0. Input Guardrails Check
@@ -310,7 +378,7 @@ class ReplSession:
             if not guard_decision.is_safe or (
                 config.guardrails.strict_mode and not guard_decision.is_topical
             ):
-                self.console.rule("[bold red]🛡️ Security Firewall: Threat Intercepted[/bold red]")
+                self.console.rule("[bold red]Security Firewall · Threat Intercepted[/bold red]")
                 self.console.print(format_guardrail_refusal(guard_decision))
                 self.console.rule(
                     "[bold red]────────────────────────────────────────────────────────────────────────[/bold red]"
@@ -327,6 +395,7 @@ class ReplSession:
                 strategy=self.strategy,
                 rerank=self.rerank_enabled,
                 budget=config.context_management.max_tokens,
+                multi_hop=self.multi_hop_enabled,
             )
 
             # Cache last retrieval artifacts for on-demand inspection
@@ -334,8 +403,14 @@ class ReplSession:
             self.last_context_payload = context_payload
             self.last_stage_latencies = stage_latencies
 
-            gateway = UniversalGenerationGateway.from_config(config=config, console=self.console)
-            bundle = gateway.build_bundle_from_context(context_payload)
+            bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
+                context_payload, config
+            )
+            gateway = UniversalGenerationGateway.from_config(
+                config=config,
+                console=self.console,
+                evidence_registry=registry,
+            )
 
             # 2. Stream answer with assembled context and multi-turn history via Gateway
             gw_res = gateway.execute(
@@ -346,6 +421,7 @@ class ReplSession:
                     history=list(self.history),
                     stream=True,
                     render_live=True,
+                    allow_unverified_context=allow_unverified,
                 )
             )
             response = gw_res.response
@@ -381,8 +457,17 @@ class ReplSession:
                 self.console.print(format_footnotes_table(response.citations))
 
             # Concise Security & Grounding Audit line
+            raes_summary = format_raes_audit_summary(
+                enrich_telemetry_with_gateway(
+                    getattr(context_payload, "raes_telemetry", None),
+                    config=config,
+                    bundle=bundle,
+                    gw_res=gw_res,
+                )
+            )
             self.console.print(
-                f"\n[dim]🛡️ Security Audit: Input Gateway [bold green]CLEAN[/bold green] · "
+                f"\n[dim]RAES & Security Audit: Input Gateway [bold green]CLEAN[/bold green] · "
+                f"RAES [{raes_summary}] · "
                 f"Stream Sanitizer [bold green]SECURE[/bold green] ({len(response.secrets_redacted)} redacted) · "
                 f"Grounding [bold green]{'VERIFIED' if response.is_grounded else 'UNGROUNDED'}[/bold green] ({len(response.citations)} citations)[/dim]"
             )
@@ -398,19 +483,34 @@ class ReplSession:
 
         except KeyboardInterrupt:
             self.console.print("\n[dim]Query interrupted.[/dim]")
+        except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
+            code, safe_msg = sanitize_error_code_and_message(sec_exc)
+            self.console.print(f"\n[bold red]Security Error: {safe_msg} ({code})[/bold red]")
+            logger.warning("REPL query blocked by security enforcement", error_code=code)
+        except FileNotFoundError as e:
+            self.console.print(
+                f"\n[bold red]Index / Storage Error:[/bold red] {e}\n"
+                "[dim]Hint: Ingest documents and build indexes first via "
+                "[bold cyan]rag ingest <path>[/bold cyan] or [bold cyan]rag reindex[/bold cyan].[/dim]"
+            )
+            logger.error("REPL query missing index/storage", error=str(e))
         except Exception as e:
             error_str = str(e)
             if (
                 "Connection" in error_str
                 or "resolution" in error_str
                 or "api.groq.com" in error_str
+                or "APIError" in error_str
             ):
                 self.console.print(
-                    "\n[bold yellow]Provider Notice:[/bold yellow] [red]Unable to reach generation API endpoint (offline or network restriction).[/red]\n"
-                    f"[dim]Retrieved {len(self.last_candidates)} source candidates successfully. Type [bold cyan]/sources[/bold cyan] to inspect source list.[/dim]"
+                    "\n[bold yellow]Provider Notice:[/bold yellow] [red]Unable to reach generation API endpoint (offline, missing key, or network restriction).[/red]\n"
+                    f"[dim]Retrieved {len(self.last_candidates)} source candidates. Type [bold cyan]/sources[/bold cyan] to inspect or check GROQ_API_KEY in .env.[/dim]"
                 )
             else:
-                self.console.print(f"\n[bold red]Error: {e}[/bold red]")
+                self.console.print(
+                    f"\n[bold red]Query Error:[/bold red] {e}\n"
+                    "[dim]Hint: Run [bold cyan]rag doctor[/bold cyan] to verify database, indexes, and provider configuration.[/dim]"
+                )
             logger.error("REPL query execution failed", error=error_str)
 
 
@@ -434,7 +534,17 @@ def run_repl(console: Console | None = None) -> None:
 
             history_file = Path.home() / ".ragnarok_history"
             completer = WordCompleter(
-                ["/sources", "/strategy", "/rerank", "/clear", "/exit", "/quit", "/help"],
+                [
+                    "/sources",
+                    "/strategy",
+                    "/rerank",
+                    "/multihop",
+                    "/status",
+                    "/clear",
+                    "/exit",
+                    "/quit",
+                    "/help",
+                ],
                 ignore_case=True,
             )
             prompt_session = PromptSession(

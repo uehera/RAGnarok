@@ -9,12 +9,13 @@ gracefully returns candidates in original RRF order without crashing.
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Protocol
 from uuid import UUID
 
 import structlog
 
-from ragnarok.core.config import RerankerConfig
+from ragnarok.core.config import RerankerConfig, resolve_repo_path
 from ragnarok.core.models import ChildChunk
 from ragnarok.retrieval.contract import ChildResultCandidate
 
@@ -37,10 +38,14 @@ class CrossEncoderProtocol(Protocol):
         ...
 
 
+_RANKER_CACHE: dict[tuple[str, str], Any] = {}
+_RANKER_LOCK = threading.Lock()
+
+
 class FlashRankCrossEncoder:
     """
     Default Cross-Encoder model wrapper using FlashRank (ONNX).
-    Lazy-loads model to prevent startup latency and avoid PyTorch overhead.
+    Shares cached Ranker instances per (model_name, cache_dir) to avoid repeated disk reloads.
     """
 
     def __init__(
@@ -51,14 +56,20 @@ class FlashRankCrossEncoder:
         if model_name.startswith("cross-encoder/"):
             model_name = "ms-marco-MiniLM-L-12-v2"
         self.model_name = model_name
-        self.cache_dir = cache_dir
+        self.cache_dir = str(resolve_repo_path(cache_dir))
         self._model: Any = None
 
     def _get_model(self) -> Any:
         if self._model is None:
-            from flashrank import Ranker
+            key = (self.model_name, self.cache_dir)
+            with _RANKER_LOCK:
+                cached = _RANKER_CACHE.get(key)
+                if cached is None:
+                    from flashrank import Ranker
 
-            self._model = Ranker(model_name=self.model_name, cache_dir=self.cache_dir)
+                    cached = Ranker(model_name=self.model_name, cache_dir=self.cache_dir)
+                    _RANKER_CACHE[key] = cached
+                self._model = cached
         return self._model
 
     def predict(self, sentences: list[list[str]] | list[tuple[str, str]]) -> list[float]:

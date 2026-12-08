@@ -14,7 +14,11 @@ from ragnarok.gateway.contract import (
     GenerationGatewayRequest,
     GenerationGatewayResult,
 )
-from ragnarok.gateway.service import UniversalGenerationGateway
+from ragnarok.gateway.service import (
+    UniversalGenerationGateway,
+    get_active_evidence_registry,
+    resolve_gateway_bundle_and_registry,
+)
 
 __all__ = [
     "GatewayEvidenceBundle",
@@ -24,4 +28,6 @@ __all__ = [
     "GenerationGatewayRequest",
     "GenerationGatewayResult",
     "UniversalGenerationGateway",
+    "get_active_evidence_registry",
+    "resolve_gateway_bundle_and_registry",
 ]

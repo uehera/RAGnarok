@@ -20,8 +20,8 @@ from ragnarok.generation.contract import CitationFootnote
 
 logger = structlog.get_logger(__name__)
 
-# Matches [1], [2], [12], etc.
-_CITATION_MARKER_PATTERN = re.compile(r"\[(\d+)\]")
+# Matches [1], [2], [Source 1], [source 12], etc.
+_CITATION_MARKER_PATTERN = re.compile(r"\[(?:Source\s+)?(\d+)\]", re.IGNORECASE)
 
 
 def extract_citation_indices(text: str) -> list[int]:

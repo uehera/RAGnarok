@@ -85,16 +85,21 @@ def format_guardrail_refusal(decision: InputGuardDecision) -> str:
     )
 
     latency_str = f"{decision.latency_ms:.2f}ms" if decision.latency_ms > 0 else "< 1.00ms"
+    sla_note = (
+        "(Sub-millisecond SLA: < 1.0ms Target)"
+        if decision.tier == "tier1"
+        else "(Semantic Guard Evaluation)"
+    )
 
     lines = [
         f"\n[bold red]Refusal:[/bold red] {base_msg}",
         "",
-        "  [bold yellow]🛡️ RAGnarok Security Threat Forensics[/bold yellow]",
+        "  [bold yellow]RAGnarok Security Threat Forensics[/bold yellow]",
         "  [dim]" + ("─" * 68) + "[/dim]",
         "  [dim]● Status             :[/dim] [bold red][BLOCKED][/bold red] (Execution halted before vector search or LLM invocation)",
         f"  [dim]● Threat Class       :[/dim] [bold red]{rule_label}[/bold red]",
         f"  [dim]● Defense Layer      :[/dim] [cyan]{tier_label}[/cyan]",
-        f"  [dim]● Gateway Latency    :[/dim] [bold green]{latency_str}[/bold green] [dim](Sub-millisecond SLA: < 1.0ms Target)[/dim]",
+        f"  [dim]● Guard Latency      :[/dim] [bold green]{latency_str}[/bold green] [dim]{sla_note}[/dim]",
     ]
 
     if decision.matched_pattern:
@@ -108,7 +113,7 @@ def format_guardrail_refusal(decision: InputGuardDecision) -> str:
     lines.extend(
         [
             "  [dim]● Defensive Actions  :[/dim] [green]0 chunks retrieved · 0 LLM tokens consumed (100% compute preserved)[/green]",
-            "  [dim]● Security Invariant :[/dim] [dim]Defense Convergence Ratio (DCR) = 0.00% · Zero Data Exfiltration[/dim]",
+            "  [dim]● Security Invariant :[/dim] [dim]Database Contamination Rate (DCR) = 0.00% · Zero Data Exfiltration[/dim]",
             "  [dim]" + ("─" * 68) + "[/dim]",
         ]
     )

@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import bm25s
 import numpy as np
@@ -36,6 +37,8 @@ from rich.table import Table
 
 from ragnarok.indexing.dense import FastEmbedEmbedder
 from ragnarok.indexing.lexical import tokenize_corpus
+from ragnarok.retrieval.contract import ChildResultCandidate
+from ragnarok.retrieval.multihop import run_multihop_search
 
 logger = structlog.get_logger(__name__)
 
@@ -162,8 +165,52 @@ class MultiHopBenchmarkRunner:
                 duration_s=round(time.perf_counter() - t0, 2),
             )
 
-    def evaluate(self) -> dict[str, Any]:
-        logger.info("Running MultiHop-RAG benchmark evaluation...", cases=len(self.test_cases))
+    def _search_single_query(self, query: str, top_k: int = 50, k_rrf: int = 60) -> list[ChildResultCandidate]:
+        """Runs single-query hybrid BM25s + dense RRF search over the loaded MultiHop corpus."""
+        assert self.dense_embeddings is not None
+        assert self.bm25_retriever is not None
+        q_vec = self.embedder.embed_texts([query])[0]
+        q_norm = float(np.linalg.norm(q_vec))
+        if q_norm > 0.0:
+            q_vec = q_vec / q_norm
+        sims = np.dot(self.dense_embeddings, q_vec)
+        n_docs = len(self.doc_urls)
+        eff_k = min(max(top_k, 1), n_docs)
+        dense_top = np.argpartition(-sims, eff_k - 1)[:eff_k]
+        dense_top = dense_top[np.argsort(-sims[dense_top])]
+
+        q_tokens = tokenize_corpus([query])
+        bm25_top, _ = self.bm25_retriever.retrieve(q_tokens, k=eff_k)
+
+        rrf_scores: dict[int, float] = {}
+        for rank, doc_idx in enumerate(bm25_top[0], start=1):
+            rrf_scores[int(doc_idx)] = rrf_scores.get(int(doc_idx), 0.0) + 1.0 / (k_rrf + rank)
+        for rank, doc_idx in enumerate(dense_top, start=1):
+            rrf_scores[int(doc_idx)] = rrf_scores.get(int(doc_idx), 0.0) + 1.0 / (k_rrf + rank)
+
+        ordered = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:eff_k]
+        candidates: list[ChildResultCandidate] = []
+        for rank, (doc_idx, score) in enumerate(ordered, start=1):
+            uid = UUID(int=doc_idx)
+            candidates.append(
+                ChildResultCandidate(
+                    chunk_id=uid,
+                    document_id=uid,
+                    parent_chunk_id=uid,
+                    content=self.corpus_texts[doc_idx],
+                    chunk_index=0,
+                    fusion_score=score,
+                    fusion_rank=rank,
+                )
+            )
+        return candidates
+
+    def evaluate(self, *, multi_hop: bool = False) -> dict[str, Any]:
+        logger.info(
+            "Running MultiHop-RAG benchmark evaluation...",
+            cases=len(self.test_cases),
+            multi_hop=multi_hop,
+        )
 
         # Vectorized Query Embedding
         query_texts = [tc["query"] for tc in self.test_cases]
@@ -213,31 +260,44 @@ class MultiHopBenchmarkRunner:
             evidence_list = tc.get("evidence_list", [])
             required_urls = list({ev["url"] for ev in evidence_list if "url" in ev})
 
-            # Dense Top-50
-            sims = all_sims[q_idx]
-            dense_top_indices = np.argpartition(-sims, 50)[:50]
-            dense_top_indices = dense_top_indices[np.argsort(-sims[dense_top_indices])]
-            dense_ranked_urls = [self.doc_urls[idx] for idx in dense_top_indices]
+            if multi_hop and q_type != "null_query":
+                t_mh = time.perf_counter()
+                mh_cands = run_multihop_search(
+                    tc["query"],
+                    lambda sq, kk: self._search_single_query(sq, top_k=max(kk, 20), k_rrf=k_rrf),
+                    per_hop_k=20,
+                    final_top_k=50,
+                    max_per_doc=1,
+                    rrf_k=k_rrf,
+                )
+                hybrid_ranked_urls = [self.doc_urls[c.chunk_id.int] for c in mh_cands]
+                elapsed_ms = (time.perf_counter() - t_mh) * 1000.0
+            else:
+                # Dense Top-50
+                sims = all_sims[q_idx]
+                dense_top_indices = np.argpartition(-sims, 50)[:50]
+                dense_top_indices = dense_top_indices[np.argsort(-sims[dense_top_indices])]
+                dense_ranked_urls = [self.doc_urls[idx] for idx in dense_top_indices]
 
-            # BM25 Top-50
-            bm25_ranked_urls = [self.doc_urls[idx] for idx in all_bm25_top_indices[q_idx]]
+                # BM25 Top-50
+                bm25_ranked_urls = [self.doc_urls[idx] for idx in all_bm25_top_indices[q_idx]]
 
-            # Hybrid RRF Top-50
-            rrf_scores: dict[str, float] = {}
-            for rank, u in enumerate(bm25_ranked_urls, start=1):
-                rrf_scores[u] = rrf_scores.get(u, 0.0) + 1.0 / (k_rrf + rank)
-            for rank, u in enumerate(dense_ranked_urls, start=1):
-                rrf_scores[u] = rrf_scores.get(u, 0.0) + 1.0 / (k_rrf + rank)
+                # Hybrid RRF Top-50
+                rrf_scores: dict[str, float] = {}
+                for rank, u in enumerate(bm25_ranked_urls, start=1):
+                    rrf_scores[u] = rrf_scores.get(u, 0.0) + 1.0 / (k_rrf + rank)
+                for rank, u in enumerate(dense_ranked_urls, start=1):
+                    rrf_scores[u] = rrf_scores.get(u, 0.0) + 1.0 / (k_rrf + rank)
 
-            hybrid_ranked_urls = sorted(
-                rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True
-            )[:50]
-            elapsed_ms = (
-                embed_time_per_q
-                + dense_time_per_q
-                + bm25_time_per_q
-                + ((time.perf_counter() - t_start) * 1000.0)
-            )
+                hybrid_ranked_urls = sorted(
+                    rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True
+                )[:50]
+                elapsed_ms = (
+                    embed_time_per_q
+                    + dense_time_per_q
+                    + bm25_time_per_q
+                    + ((time.perf_counter() - t_start) * 1000.0)
+                )
             latencies_ms.append(elapsed_ms)
 
             # Evaluate Null Queries
