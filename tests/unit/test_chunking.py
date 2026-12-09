@@ -93,8 +93,8 @@ Operational guidelines for running RAGnarok in production.
     assert parents[0].heading_path == ["Introduction"]
     assert "Introduction" in parents[0].content
 
-    assert parents[2].heading_path == ["Introduction", "Architecture"]
-    assert "Architecture" in parents[2].content
+    assert parents[1].heading_path == ["Introduction", "Architecture"]
+    assert "Architecture" in parents[1].content
 
     assert parents[2].heading_path == ["Introduction", "Architecture", "Relational Storage"]
     assert "Relational Storage" in parents[2].content

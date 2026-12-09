@@ -260,7 +260,7 @@ def test_token_budgeting_whole_parent_preservation_and_no_backfilling() -> None:
     # 3. Non-backfilling verified: Parent 3 was NOT included
     assert len(result.omitted_parents) == 2
     assert result.omitted_parents[0].parent_chunk_id == parent_2.parent_chunk_id
-    assert result.omitted_parents[2].parent_chunk_id == parent_3.parent_chunk_id
+    assert result.omitted_parents[1].parent_chunk_id == parent_3.parent_chunk_id
 
 
 def test_structured_context_formatting_and_provenance_map() -> None:

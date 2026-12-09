@@ -391,7 +391,11 @@ class FeatureExtractionPipeline:
                 aligned_peers: list[str] = []
                 for peer in peers[:3]:
                     peer_tokens = set(re.findall(r"[a-zA-Z0-9]{4,}", peer.lower()))
-                    if len(content_tokens & peer_tokens) >= 2 or not content_tokens:
+                    if (
+                        len(content_tokens & peer_tokens) >= 2
+                        or len(content_tokens) < 2
+                        or len(peer_tokens) < 2
+                    ):
                         aligned_peers.append(peer)
 
                 max_contra = 0.0
