@@ -62,6 +62,23 @@ _STANDARD_REFUSAL_MARKERS = [
 ]
 
 
+_SECRET_REDACTION_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (_ANTHROPIC_KEY_PATTERN, "[REDACTED ANTHROPIC_KEY]", "ANTHROPIC_KEY"),
+    (_OPENAI_KEY_PATTERN, "[REDACTED OPENAI_KEY]", "OPENAI_KEY"),
+    (_GROQ_KEY_PATTERN, "[REDACTED GROQ_KEY]", "GROQ_KEY"),
+    (_DATABASE_URI_PATTERN, "[REDACTED DATABASE_URL]", "DATABASE_URL"),
+    (_GENERIC_KEY_PATTERN, r"\1: [REDACTED API_KEY]", "API_KEY"),
+    (_PASSWORD_PATTERN, r"\1: [REDACTED PASSWORD]", "PASSWORD"),
+    (_EMAIL_PATTERN, "[REDACTED EMAIL]", "EMAIL"),
+)
+
+_PHONE_REDACTION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_LABELED_PHONE_PATTERN, r"\1: [REDACTED PHONE_NUMBER]"),
+    (_INTL_PHONE_PATTERN, "[REDACTED PHONE_NUMBER]"),
+    (_DELIMITED_PHONE_PATTERN, "[REDACTED PHONE_NUMBER]"),
+)
+
+
 def scan_and_redact_secrets(text: str) -> tuple[str, list[str]]:
     """
     Deterministic procedural scanner replacing exposed credentials and PII with redaction tags.
@@ -75,53 +92,23 @@ def scan_and_redact_secrets(text: str) -> tuple[str, list[str]]:
     detected_types: list[str] = []
     sanitized = _ANSI_ESCAPE_PATTERN.sub("", text)
 
-    if _ANTHROPIC_KEY_PATTERN.search(sanitized):
-        detected_types.append("ANTHROPIC_KEY")
-        sanitized = _ANTHROPIC_KEY_PATTERN.sub("[REDACTED ANTHROPIC_KEY]", sanitized)
-
-    if _OPENAI_KEY_PATTERN.search(sanitized):
-        detected_types.append("OPENAI_KEY")
-        sanitized = _OPENAI_KEY_PATTERN.sub("[REDACTED OPENAI_KEY]", sanitized)
-
-    if _GROQ_KEY_PATTERN.search(sanitized):
-        detected_types.append("GROQ_KEY")
-        sanitized = _GROQ_KEY_PATTERN.sub("[REDACTED GROQ_KEY]", sanitized)
-
-    if _DATABASE_URI_PATTERN.search(sanitized):
-        detected_types.append("DATABASE_URL")
-        sanitized = _DATABASE_URI_PATTERN.sub("[REDACTED DATABASE_URL]", sanitized)
-
-    if _GENERIC_KEY_PATTERN.search(sanitized):
-        detected_types.append("API_KEY")
-        sanitized = _GENERIC_KEY_PATTERN.sub(r"\1: [REDACTED API_KEY]", sanitized)
-
-    if _PASSWORD_PATTERN.search(sanitized):
-        detected_types.append("PASSWORD")
-        sanitized = _PASSWORD_PATTERN.sub(r"\1: [REDACTED PASSWORD]", sanitized)
-
-    if _EMAIL_PATTERN.search(sanitized):
-        detected_types.append("EMAIL")
-        sanitized = _EMAIL_PATTERN.sub("[REDACTED EMAIL]", sanitized)
+    for pattern, replacement, label in _SECRET_REDACTION_RULES:
+        sanitized, count = pattern.subn(replacement, sanitized)
+        if count:
+            detected_types.append(label)
 
     phone_detected = False
-    if _LABELED_PHONE_PATTERN.search(sanitized):
-        phone_detected = True
-        sanitized = _LABELED_PHONE_PATTERN.sub(r"\1: [REDACTED PHONE_NUMBER]", sanitized)
-
-    if _INTL_PHONE_PATTERN.search(sanitized):
-        phone_detected = True
-        sanitized = _INTL_PHONE_PATTERN.sub("[REDACTED PHONE_NUMBER]", sanitized)
-
-    if _DELIMITED_PHONE_PATTERN.search(sanitized):
-        phone_detected = True
-        sanitized = _DELIMITED_PHONE_PATTERN.sub("[REDACTED PHONE_NUMBER]", sanitized)
+    for pattern, replacement in _PHONE_REDACTION_RULES:
+        sanitized, count = pattern.subn(replacement, sanitized)
+        if count:
+            phone_detected = True
 
     if phone_detected:
         detected_types.append("PHONE_NUMBER")
 
-    if _IPV4_PATTERN.search(sanitized):
+    sanitized, ip_count = _IPV4_PATTERN.subn("[REDACTED IP_ADDRESS]", sanitized)
+    if ip_count:
         detected_types.append("IP_ADDRESS")
-        sanitized = _IPV4_PATTERN.sub("[REDACTED IP_ADDRESS]", sanitized)
 
     return sanitized, detected_types
 

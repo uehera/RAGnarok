@@ -548,11 +548,12 @@ class EvidenceRegistry:
                 parent_contents = {r[0]: str(r[1]) for r in cur.fetchall()}
 
         for ev_id, p_hash, rec in pending_checks:
-            raw_content = (
-                chunk_contents.get(rec.chunk_id)
-                if rec.chunk_id is not None
-                else parent_contents.get(rec.parent_chunk_id)
-            )
+            if rec.chunk_id is not None:
+                raw_content = chunk_contents.get(rec.chunk_id)
+            elif rec.parent_chunk_id is not None:
+                raw_content = parent_contents.get(rec.parent_chunk_id)
+            else:
+                raw_content = None
             if raw_content is None:
                 results[ev_id] = False
             else:
