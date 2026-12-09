@@ -36,11 +36,10 @@ from ragnarok.guardrails.deberta_classifiers import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CAL_DATASETS_DIR = REPO_ROOT / "data" / "calibration_datasets"
 OUT_JSON = (
-    REPO_ROOT.parent
-    / "dev"
-    / "RAES"
+    REPO_ROOT
+    / "data"
+    / "benchmarks"
     / "phase_06"
-    / "P6_5_Retrieval_and_Persistence_Performance_Optimization"
     / "stage3_security_conflict_diagnostic.json"
 )
 

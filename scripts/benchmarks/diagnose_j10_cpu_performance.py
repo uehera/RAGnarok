@@ -228,7 +228,7 @@ def _run_passage(
 
 def main() -> int:
     run_id = datetime.now(UTC).strftime("p3_4_1_%Y%m%dT%H%M%SZ")
-    out_dir = Path(f"/home/swayam/Projects/major_project/dev/RAES/experiments/P3_4_1/{run_id}")
+    out_dir = REPO_ROOT / "data" / "experiments" / "P3_4_1" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
     spec = RaesModelSpecConfig(

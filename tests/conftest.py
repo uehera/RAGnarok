@@ -15,6 +15,7 @@ from uuid import UUID
 
 import pytest
 
+from ragnarok.core.config import resolve_repo_path
 from ragnarok.storage.database import DatabasePool, close_all_pools
 from ragnarok.storage.repository import RelationalRepository
 
@@ -49,16 +50,13 @@ def is_db_reachable() -> bool:
     return True
 
 
-is_postgres_reachable = is_db_reachable
-
-
 @pytest.fixture(scope="session")
 def live_db_pool(tmp_path_factory: pytest.TempPathFactory) -> Generator[DatabasePool, None, None]:
     """Provides a shared DatabasePool for integration tests using an isolated DuckDB file."""
     test_db_dir = tmp_path_factory.mktemp("db")
     test_db_path = str(test_db_dir / "test_ragnarok.duckdb")
     with DatabasePool(db_path=test_db_path) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
         yield pool
 
 

@@ -23,6 +23,10 @@ venv.bak/
 !.env.example
 .env.local
 .env.*.local
+*.pem
+*.key
+*.p12
+secrets/
 
 # Database files & locks (DuckDB)
 *.duckdb

@@ -197,16 +197,16 @@ def test_stage4_live_browser_ui_and_sse_e2e(live_uvicorn_server: tuple[str, list
         assert page.locator("#crossDomainBarChart").is_visible()
 
         page.click('.metrics-subtab-btn[data-metrics-tab="security"]')
-        assert page.locator("#securityBarChart").is_visible()
-        assert page.locator("#groundingRadarChart").is_visible()
+        page.wait_for_selector("#securityBarChart", state="visible")
+        page.wait_for_selector("#groundingRadarChart", state="visible")
 
         page.click('.metrics-subtab-btn[data-metrics-tab="performance"]')
-        assert page.locator("#p65SpeedupBarChart").is_visible()
-        assert page.locator("#latencyLineChart").is_visible()
+        page.wait_for_selector("#p65SpeedupBarChart", state="visible")
+        page.wait_for_selector("#latencyLineChart", state="visible")
 
         page.click('.metrics-subtab-btn[data-metrics-tab="matrix"]')
-        assert page.locator("#benchmarkDatasetsTable").is_visible()
-        assert page.locator("#masterScorecardTable").is_visible()
+        page.wait_for_selector("#benchmarkDatasetsTable", state="visible")
+        page.wait_for_selector("#masterScorecardTable", state="visible")
         scorecard_text = page.locator("#masterScorecardTable").inner_text()
         assert "4.19x / 3.97x" in scorecard_text
         assert "Gated (j10=False, c09=False)" in scorecard_text

@@ -267,7 +267,7 @@ def _fit_beta(raw_p: np.ndarray, y: np.ndarray) -> tuple[tuple[float, float, flo
 
 def main() -> int:
     run_id = datetime.now(UTC).strftime("p3_5_%Y%m%dT%H%M%SZ")
-    out_dir = Path(f"/home/swayam/Projects/major_project/dev/RAES/experiments/P3_5/{run_id}")
+    out_dir = REPO_ROOT / "data" / "experiments" / "P3_5" / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Asset & Dataset Integrity Audit

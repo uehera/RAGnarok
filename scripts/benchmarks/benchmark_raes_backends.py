@@ -579,7 +579,7 @@ def main() -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("/home/swayam/Projects/major_project/dev/RAES/experiments/P3_3"),
+        default=REPO_ROOT / "data" / "experiments" / "P3_3",
     )
     args = parser.parse_args()
 

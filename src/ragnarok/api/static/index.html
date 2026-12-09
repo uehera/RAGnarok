@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>RAGnarok</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.7">
+  <link rel="stylesheet" href="/static/style.css?v=3.8">
   <!-- Highlight.js Syntax Highlighting Theme (GitHub Dark, local vendor) -->
   <link rel="stylesheet" href="/static/vendor/github-dark.min.css">
   <!-- KaTeX Mathematical Equations CSS (local vendor) -->
@@ -16,7 +16,7 @@
     <!-- Top Header -->
     <header class="top-header">
       <div class="header-left">
-        <button id="toggleSidebarBtn" class="icon-toggle-btn" title="Toggle Navigation Sidebar">
+        <button id="toggleSidebarBtn" class="icon-toggle-btn" title="Toggle Navigation Sidebar" aria-label="Toggle navigation sidebar">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
         <div class="brand">
@@ -26,7 +26,7 @@
       </div>
       <div class="header-right">
         <span class="engine-badge">DuckDB · BM25s · TurboVec · RAES</span>
-        <button id="shortcutsBtn" class="api-link" title="View Keyboard Shortcuts">Shortcuts (?)</button>
+        <button id="shortcutsBtn" class="api-link" title="View Keyboard Shortcuts" aria-label="View keyboard shortcuts">Shortcuts (?)</button>
         <a href="/docs" target="_blank" class="api-link" title="OpenAPI Swagger Documentation">API /docs</a>
       </div>
     </header>
@@ -38,19 +38,19 @@
         <div class="nav-section">
           <h3 class="section-title">Navigation</h3>
           <nav class="nav-menu">
-            <button class="nav-btn active" data-tab="chat" title="Chat (Ctrl+K)">
+            <button class="nav-btn active" data-tab="chat" title="Chat (Ctrl+K)" aria-label="Chat">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
               <span class="nav-label">CHAT</span>
             </button>
-            <button class="nav-btn" data-tab="library" title="Library">
+            <button class="nav-btn" data-tab="library" title="Library" aria-label="Library">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
               <span class="nav-label">LIBRARY</span>
             </button>
-            <button class="nav-btn" data-tab="vault" title="Vault">
+            <button class="nav-btn" data-tab="vault" title="Vault" aria-label="Vault">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
               <span class="nav-label">VAULT</span>
             </button>
-            <button class="nav-btn" data-tab="metrics" title="Metrics & Formal Benchmarks">
+            <button class="nav-btn" data-tab="metrics" title="Metrics & Formal Benchmarks" aria-label="Metrics and benchmarks">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
               <span class="nav-label">METRICS</span>
             </button>
@@ -94,7 +94,7 @@
 
         <!-- Exit Action at Bottom of Navigation Sidebar -->
         <div class="sidebar-bottom-section">
-          <button type="button" id="exitAppBtn" class="nav-btn exit-btn" title="Exit / Close Session">
+          <button type="button" id="exitAppBtn" class="nav-btn exit-btn" title="Exit / Close Session" aria-label="Exit session">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             <span class="nav-label">EXIT</span>
           </button>
@@ -136,7 +136,7 @@
           <div class="chat-input-wrapper">
             <div id="chatUploadStatus" class="chat-upload-status" style="display: none;"></div>
             <form id="chatForm" class="chat-form">
-              <button type="button" id="chatAttachBtn" class="attach-btn" title="Upload Document File (.md, .txt, .pdf)">
+              <button type="button" id="chatAttachBtn" class="attach-btn" title="Upload Document File (.md, .txt, .pdf)" aria-label="Upload document file">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
               <input type="file" id="chatFileInput" accept=".md,.txt,.pdf" style="display: none;">
@@ -150,7 +150,7 @@
               <button type="button" id="stopBtn" class="stop-btn" style="display: none;" title="Stop Generating">
                 <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
               </button>
-              <button type="submit" id="sendBtn" class="send-btn" title="Send Query">
+              <button type="submit" id="sendBtn" class="send-btn" title="Send Query" aria-label="Send query">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
               </button>
             </form>
@@ -465,7 +465,7 @@
             <h3 class="section-title">Evidence</h3>
             <span class="badge badge-green" id="evidenceStatusBadge" style="display: none;">Verified</span>
           </div>
-          <button id="toggleEvidenceBtn" class="icon-toggle-btn" title="Toggle Focus Mode (Collapse Evidence)">
+          <button id="toggleEvidenceBtn" class="icon-toggle-btn" title="Toggle Focus Mode (Collapse Evidence)" aria-label="Toggle evidence panel">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
           </button>
         </div>
@@ -506,7 +506,7 @@
     <div class="modal-dialog modal-sm">
       <div class="modal-header">
         <h3>Keyboard Shortcuts</h3>
-        <button id="modalCloseShortcutsBtn" class="close-btn">&times;</button>
+        <button id="modalCloseShortcutsBtn" class="close-btn" aria-label="Close shortcuts dialog">&times;</button>
       </div>
       <div class="modal-body">
         <div class="shortcut-list">
@@ -525,7 +525,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 id="modalTitle">Parent Context Source</h3>
-        <button id="modalCloseBtn" class="close-btn">&times;</button>
+        <button id="modalCloseBtn" class="close-btn" aria-label="Close source dialog">&times;</button>
       </div>
       <div class="modal-body">
         <div class="modal-meta" id="modalMeta"></div>
@@ -539,7 +539,7 @@
     <div class="modal-dialog modal-sm">
       <div class="modal-header">
         <h3 class="modal-title" style="color: #dc2626;">Exit RAGnarok</h3>
-        <button id="modalCloseExitBtn" class="close-btn">&times;</button>
+        <button id="modalCloseExitBtn" class="close-btn" aria-label="Close exit dialog">&times;</button>
       </div>
       <div class="modal-body">
         <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 1.25rem;">Are you sure you want to exit the current session?</p>

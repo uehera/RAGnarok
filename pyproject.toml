@@ -79,4 +79,11 @@ include = ["src", "tests"]
 addopts = "-p no:deepeval"
 testpaths = ["tests"]
 asyncio_mode = "strict"
+markers = [
+    "pipeline_health: End-to-end workflow and pipeline health inspection tests",
+    "security: Security boundary, guardrail, and gateway integrity tests",
+    "browser: Playwright browser UI end-to-end tests",
+    "onnx: Real ONNX model artifact and parity tests",
+    "slow: Long-running evaluation or model-loading tests",
+]
 
