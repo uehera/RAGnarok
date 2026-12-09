@@ -494,3 +494,18 @@ def test_api_ingest_enforces_upload_size_limit(tmp_path: Path) -> None:
         )
         assert resp.status_code == 413
         assert list(tmp_path.glob("*_oversized.txt")) == []
+
+
+def test_ui_security_headers_and_static_hardening() -> None:
+    """Verifies security response headers, noopener external links, and zero inline onclick handlers."""
+    res = client.get("/")
+    assert res.status_code == 200
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert res.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert 'rel="noopener noreferrer"' in res.text
+    assert 'role="dialog"' in res.text
+
+    js_res = client.get("/static/app.js")
+    assert js_res.status_code == 200
+    assert "onclick=" not in js_res.text

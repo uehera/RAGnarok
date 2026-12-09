@@ -1796,10 +1796,14 @@ document.addEventListener("DOMContentLoaded", () => {
             </div>
             <h2 style="font-size: 1.3rem; font-weight: 700; color: var(--text-primary); margin: 0;">Session Closed</h2>
             <p style="font-size: 0.88rem; color: var(--text-secondary); margin: 0; line-height: 1.5;">You have exited RAGnarok. You may safely close this tab or restart your session below.</p>
-            <button type="button" class="pill-btn accent-action" style="margin-top: 0.5rem;" onclick="location.reload()">Restart Session</button>
+            <button type="button" id="restartSessionBtn" class="pill-btn accent-action" style="margin-top: 0.5rem;">Restart Session</button>
           </div>
         </div>
       `;
+      const restartBtn = document.getElementById("restartSessionBtn");
+      if (restartBtn) {
+        restartBtn.addEventListener("click", () => location.reload());
+      }
       try {
         window.close();
       } catch (e) {
@@ -1836,9 +1840,13 @@ document.addEventListener("DOMContentLoaded", () => {
   metricsSubtabBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-metrics-tab');
-      metricsSubtabBtns.forEach((b) => b.classList.remove('active'));
+      metricsSubtabBtns.forEach((b) => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
       metricsSubpanels.forEach((panel) => panel.classList.remove('active'));
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
       const targetPanel = document.getElementById(`metricsPanel-${target}`);
       if (targetPanel) targetPanel.classList.add('active');
       Object.values(chartInstances).forEach((inst) => {

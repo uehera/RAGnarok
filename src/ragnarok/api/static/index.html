@@ -27,7 +27,7 @@
       <div class="header-right">
         <span class="engine-badge">DuckDB · BM25s · TurboVec · RAES</span>
         <button id="shortcutsBtn" class="api-link" title="View Keyboard Shortcuts" aria-label="View keyboard shortcuts">Shortcuts (?)</button>
-        <a href="/docs" target="_blank" class="api-link" title="OpenAPI Swagger Documentation">API /docs</a>
+        <a href="/docs" target="_blank" rel="noopener noreferrer" class="api-link" title="OpenAPI Swagger Documentation">API /docs</a>
       </div>
     </header>
 
@@ -282,11 +282,11 @@
           </div>
 
           <!-- Enterprise Segmented Sub-Tabs -->
-          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist">
-            <button type="button" class="metrics-subtab-btn active" data-metrics-tab="retrieval">Retrieval &amp; Multi-Hop</button>
-            <button type="button" class="metrics-subtab-btn" data-metrics-tab="security">Security &amp; RAES</button>
-            <button type="button" class="metrics-subtab-btn" data-metrics-tab="performance">Performance &amp; Latency</button>
-            <button type="button" class="metrics-subtab-btn" data-metrics-tab="matrix">Verification Matrix</button>
+          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist" aria-label="Evaluation metric categories">
+            <button type="button" role="tab" aria-selected="true" class="metrics-subtab-btn active" data-metrics-tab="retrieval">Retrieval &amp; Multi-Hop</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="security">Security &amp; RAES</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="performance">Performance &amp; Latency</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="matrix">Verification Matrix</button>
           </div>
 
           <!-- Sub-Panel 1: Retrieval & Multi-Hop -->
@@ -502,7 +502,7 @@
   </div>
 
   <!-- Keyboard Shortcuts Cheat Sheet Modal -->
-  <div id="shortcutsModal" class="modal-backdrop" style="display: none;">
+  <div id="shortcutsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts" style="display: none;">
     <div class="modal-dialog modal-sm">
       <div class="modal-header">
         <h3>Keyboard Shortcuts</h3>
@@ -521,7 +521,7 @@
   </div>
 
   <!-- Modal for viewing complete parent block content with passage highlighting -->
-  <div id="sourceModal" class="modal-backdrop" style="display: none;">
+  <div id="sourceModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle" style="display: none;">
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 id="modalTitle">Parent Context Source</h3>
@@ -535,7 +535,7 @@
   </div>
 
   <!-- Exit Confirmation Modal -->
-  <div id="exitModal" class="modal-backdrop" style="display: none;">
+  <div id="exitModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Exit Confirmation" style="display: none;">
     <div class="modal-dialog modal-sm">
       <div class="modal-header">
         <h3 class="modal-title" style="color: #dc2626;">Exit RAGnarok</h3>
