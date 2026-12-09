@@ -136,3 +136,46 @@ def test_dev_shell_and_cli_raes_command() -> None:
     res = runner.invoke(cli_app, ["raes"])
     assert res.exit_code == 0
     assert "RAES Governance Summary" in res.output
+
+
+def test_cli_version_repl_source_and_dev_shell_flag_validation() -> None:
+    """Verifies --version flag, ReplSession :q and /source <N>, and DevShell flag validation."""
+    from ragnarok.context.contract import ContextBlock
+
+    runner = CliRunner()
+    ver = runner.invoke(cli_app, ["--version"])
+    assert ver.exit_code == 0
+    assert "RAGnarok v1.0.0" in ver.output
+
+    buf = StringIO()
+    session = ReplSession(console=Console(file=buf, force_terminal=False, width=120))
+    assert session.handle_slash_command(":q") is False
+
+    blk = ContextBlock(
+        source_index=1,
+        document_id=uuid4(),
+        filename="cli_spec.md",
+        parent_chunk_id=uuid4(),
+        parent_index=0,
+        heading_path=["CLI"],
+        content="Detailed source text for /source 1 check.",
+        token_count=7,
+        best_child_rank=1,
+    )
+    session.last_context_payload = AssembledContextPayload(
+        total_tokens=7,
+        max_tokens_budget=4000,
+        selected_parent_count=1,
+        omitted_parent_count=0,
+        assembled_context_text=blk.content,
+        context_blocks=[blk],
+    )
+    assert session.handle_slash_command("/source 1") is True
+    assert "Detailed source text for /source 1 check." in buf.getvalue()
+
+    dev_buf = StringIO()
+    dev = DevShellSession(console=Console(file=dev_buf, force_terminal=False, width=120))
+    assert dev.dispatch("query hello --strategy bogus") is True
+    assert "must be one of" in dev_buf.getvalue()
+    assert dev.dispatch("query hello --budget abc") is True
+    assert "must be an integer" in dev_buf.getvalue()

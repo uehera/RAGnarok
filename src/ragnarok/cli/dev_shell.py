@@ -318,16 +318,27 @@ class DevShellSession:
             elif cmd in ("ingest", "in"):
                 from ragnarok.cli.main import ingest_command
 
-                path = Path(args[0]) if args else Path("docs")
+                path = Path("docs")
                 batch_size = 0
-                if "--batch-size" in args:
-                    idx = args.index("--batch-size")
-                    if idx + 1 < len(args):
-                        batch_size = int(args[idx + 1])
-                elif "-n" in args:
-                    idx = args.index("-n")
-                    if idx + 1 < len(args):
-                        batch_size = int(args[idx + 1])
+                i = 0
+                positional: list[str] = []
+                while i < len(args):
+                    tok = args[i]
+                    if tok in ("--batch-size", "-n"):
+                        if i + 1 >= len(args):
+                            self.console.print("[yellow]Usage: ingest <path> [--batch-size <int>][/yellow]")
+                            return True
+                        try:
+                            batch_size = int(args[i + 1])
+                        except ValueError:
+                            self.console.print("[yellow]--batch-size must be an integer.[/yellow]")
+                            return True
+                        i += 2
+                    else:
+                        positional.append(tok)
+                        i += 1
+                if positional:
+                    path = Path(positional[0])
 
                 ingest_command(path=path, batch_size=batch_size)
 
@@ -383,25 +394,57 @@ class DevShellSession:
                     )
                     return True
 
-                query_text = args[0]
-                show_w = "--waterfall" in args or "-w" in args
-                show_p = "--provenance" in args or "-p" in args
-                no_rerank = "--no-rerank" in args
-                enable_multi_hop = "--multi-hop" in args
+                show_w = False
+                show_p = False
+                no_rerank = False
+                enable_multi_hop = False
                 strategy = "hybrid"
                 budget = 0
+                query_parts: list[str] = []
 
-                for flag in ("--strategy", "-s"):
-                    if flag in args:
-                        idx = args.index(flag)
-                        if idx + 1 < len(args):
-                            strategy = args[idx + 1]
+                i = 0
+                while i < len(args):
+                    tok = args[i]
+                    if tok in ("--waterfall", "-w"):
+                        show_w = True
+                        i += 1
+                    elif tok in ("--provenance", "-p"):
+                        show_p = True
+                        i += 1
+                    elif tok == "--no-rerank":
+                        no_rerank = True
+                        i += 1
+                    elif tok == "--multi-hop":
+                        enable_multi_hop = True
+                        i += 1
+                    elif tok in ("--strategy", "-s"):
+                        if i + 1 >= len(args) or args[i + 1] not in ("hybrid", "dense", "lexical", "bm25"):
+                            self.console.print(
+                                "[yellow]--strategy must be one of: hybrid, dense, lexical, bm25[/yellow]"
+                            )
+                            return True
+                        strategy = args[i + 1]
+                        i += 2
+                    elif tok in ("--budget", "-b"):
+                        if i + 1 >= len(args):
+                            self.console.print("[yellow]--budget requires an integer value.[/yellow]")
+                            return True
+                        try:
+                            budget = int(args[i + 1])
+                        except ValueError:
+                            self.console.print("[yellow]--budget must be an integer.[/yellow]")
+                            return True
+                        i += 2
+                    else:
+                        query_parts.append(tok)
+                        i += 1
 
-                for flag in ("--budget", "-b"):
-                    if flag in args:
-                        idx = args.index(flag)
-                        if idx + 1 < len(args):
-                            budget = int(args[idx + 1])
+                if not query_parts:
+                    self.console.print(
+                        "[bold red]Usage: query <text> [--waterfall] [--provenance] [--strategy <name>] [--budget <n>] [--multi-hop][/bold red]"
+                    )
+                    return True
+                query_text = " ".join(query_parts)
 
                 self.last_query = query_text
                 with contextlib.suppress(SystemExit):
@@ -560,10 +603,60 @@ def run_dev_shell(console: Console | None = None) -> None:
     session = DevShellSession(console=console)
     session.print_banner()
 
+    prompt_session = None
+    if sys.stdin.isatty():
+        try:
+            from prompt_toolkit import PromptSession
+            from prompt_toolkit.completion import WordCompleter
+            from prompt_toolkit.history import FileHistory
+
+            completer = WordCompleter(
+                [
+                    "add",
+                    "ingest",
+                    "reindex",
+                    "doctor",
+                    "stats",
+                    "raes",
+                    "query",
+                    "/source",
+                    "parse",
+                    "chunk",
+                    "embed",
+                    "bm25",
+                    "route",
+                    "rerank",
+                    "context",
+                    "guard",
+                    "pii",
+                    "screening",
+                    "auto",
+                    "eval",
+                    "ragas",
+                    "ui",
+                    "serve",
+                    "chat",
+                    "help",
+                    "clear",
+                    "exit",
+                    "quit",
+                ],
+                ignore_case=True,
+            )
+            prompt_session = PromptSession(
+                history=FileHistory(str(Path.home() / ".ragnarok_dev_history")),
+                completer=completer,
+            )
+        except Exception:
+            prompt_session = None
+
     try:
         while True:
             try:
-                user_input = input("\nrag-dev > ").strip()
+                if prompt_session is not None:
+                    user_input = prompt_session.prompt("\nrag-dev > ").strip()
+                else:
+                    user_input = input("\nrag-dev > ").strip()
             except EOFError:
                 session.console.print("\n[dim]End of input. Exiting developer workspace...[/dim]")
                 break

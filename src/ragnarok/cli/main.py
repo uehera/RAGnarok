@@ -84,8 +84,17 @@ def main_callback(
         "--dev",
         help="Launch interactive Developer Workspace for ingestion, diagnostics, and probes.",
     ),
+    version: bool = typer.Option(
+        False,
+        "-V",
+        "--version",
+        help="Display RAGnarok version and exit.",
+    ),
 ) -> None:
     """RAGnarok CLI Admin Deck & Local Runtime Environments."""
+    if version:
+        console.print("RAGnarok v1.0.0")
+        raise typer.Exit(code=0)
     if ctx.invoked_subcommand is None:
         if chat:
             chat_command()

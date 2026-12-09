@@ -177,8 +177,18 @@ class ReplSession:
         elif cmd == "/help":
             self.print_help()
 
-        elif cmd in ("/sources", "/source"):
-            self._display_sources_list()
+        elif cmd in ("/sources", "/source", "/s"):
+            if args:
+                try:
+                    idx = int(args[0])
+                except ValueError:
+                    self.console.print(
+                        "[yellow]Usage: /source <N> (integer index, e.g. /source 1)[/yellow]"
+                    )
+                else:
+                    self._display_single_source(idx)
+            else:
+                self._display_sources_list()
 
         elif cmd == "/strategy":
             if not args or args[0] not in ("lexical", "dense", "hybrid"):
@@ -287,6 +297,36 @@ class ReplSession:
             )
 
         self.console.print(table)
+
+    def _display_single_source(self, index: int) -> None:
+        """Displays full text and metadata for a specific source block [N]."""
+        if self.last_context_payload and hasattr(self.last_context_payload, "context_blocks"):
+            for block in self.last_context_payload.context_blocks:
+                if block.source_index == index:
+                    from rich.panel import Panel
+
+                    from ragnarok.context.formatter import format_heading_path
+
+                    section_str = format_heading_path(block.heading_path)
+                    self.console.print(
+                        Panel(
+                            block.content,
+                            title=f"[bold cyan]Source [{block.source_index}]: {block.filename}[/bold cyan]",
+                            subtitle=(
+                                f"[dim]Section: {section_str} | Tokens: {block.token_count} | "
+                                f"Parent UUID: {block.parent_chunk_id}[/dim]"
+                            ),
+                            border_style="cyan",
+                            padding=(1, 2),
+                        )
+                    )
+                    return
+            max_idx = len(self.last_context_payload.context_blocks)
+            self.console.print(
+                f"[yellow]Source [{index}] not found in last query context. Available: 1 to {max_idx}.[/yellow]"
+            )
+            return
+        self.console.print("[yellow]No sources available yet. Run a query first.[/yellow]")
 
     def _derive_retrieval_query(self, query: str) -> str:
         """
@@ -536,6 +576,7 @@ def run_repl(console: Console | None = None) -> None:
             completer = WordCompleter(
                 [
                     "/sources",
+                    "/source",
                     "/strategy",
                     "/rerank",
                     "/multihop",
@@ -564,7 +605,7 @@ def run_repl(console: Console | None = None) -> None:
             if not user_input:
                 continue
 
-            if user_input.startswith("/"):
+            if user_input.startswith("/") or user_input.lower() == ":q":
                 should_continue = session.handle_slash_command(user_input)
                 if not should_continue:
                     break
