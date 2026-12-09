@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from ragnarok.api.app import create_app
 from ragnarok.cli.main import app as cli_app
 from ragnarok.cli.repl import ReplSession
-from ragnarok.core.config import AppConfig, RaesConfig, RaesSecurityMode
+from ragnarok.core.config import AppConfig, RaesConfig, RaesSecurityMode, resolve_repo_path
 from ragnarok.core.exceptions import RaesUnavailableError
 from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
 from ragnarok.storage.database import DatabasePool
@@ -74,7 +74,7 @@ def test_legitimate_empty_retrieval_distinct_from_db_pool_failure(
     """Legitimate empty retrieval succeeds without raising RaesUnavailableError."""
     db_path = str(tmp_path / "empty_ok.duckdb")
     with DatabasePool(db_path=db_path) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
     monkeypatch.setenv("DATABASE_URL", db_path)
 
     cfg = AppConfig(

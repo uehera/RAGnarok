@@ -27,6 +27,7 @@ from ragnarok.cli.visuals import (
     render_provenance_table,
     render_stats_dashboard,
 )
+from ragnarok.core.config import resolve_repo_path
 from ragnarok.generation.contract import GenerationResponse, LatencyMetrics
 from ragnarok.retrieval.router import QuerySignals, RetrievalStrategy
 from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagResult
@@ -78,7 +79,7 @@ def _init_temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) ->
 
     db_path = str(tmp_path / f"{name}.duckdb")
     with DatabasePool(db_path=db_path) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
     monkeypatch.setenv("DATABASE_URL", db_path)
 
 

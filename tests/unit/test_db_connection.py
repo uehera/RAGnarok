@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ragnarok.core.config import resolve_repo_path
 from ragnarok.storage.database import DatabasePool
 
 
@@ -57,7 +58,7 @@ def test_init_schema_missing_file_raises_error(tmp_path: Path) -> None:
 def test_live_database_connection_and_schema(tmp_path: Path) -> None:
     """Tests DuckDB connection, table bootstrap, and health check."""
     db_file = tmp_path / "test_live.duckdb"
-    schema_path = Path("scripts/init_schema.sql")
+    schema_path = resolve_repo_path("scripts/init_schema.sql")
 
     with DatabasePool(db_path=str(db_file)) as pool:
         # Initialize schema

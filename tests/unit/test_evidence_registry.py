@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-from ragnarok.core.config import AppConfig
+from ragnarok.core.config import AppConfig, resolve_repo_path
 from ragnarok.core.models import ChildChunk, Document, ParentChunk
 from ragnarok.evidence import (
     EligibilityDecisionRecord,
@@ -32,7 +32,7 @@ def test_evidence_registry_schema_migration_and_rollback(tmp_path: Path) -> None
     """Verifies 002 migration and rollback preserve existing tables cleanly."""
     db_file = tmp_path / "test_reg.duckdb"
     with DatabasePool(db_path=str(db_file)) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
         registry = EvidenceRegistry(pool)
         registry.ensure_schema()
 
@@ -50,7 +50,7 @@ def test_evidence_registry_schema_migration_and_rollback(tmp_path: Path) -> None
             assert len(tables) == 6
 
         # Apply rollback
-        pool.init_schema(Path("scripts/migrations/002_raes_evidence_registry_rollback.sql"))
+        pool.init_schema(resolve_repo_path("scripts/migrations/002_raes_evidence_registry_rollback.sql"))
         with pool.connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
@@ -66,7 +66,7 @@ def test_evidence_registry_versioning_decisions_and_tamper_detection(tmp_path: P
     """Verifies append-only assessments/decisions, latest view, and DB tamper detection at Gateway."""
     db_file = tmp_path / "test_tamper.duckdb"
     with DatabasePool(db_path=str(db_file)) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
         registry = EvidenceRegistry(pool)
         registry.ensure_schema()
         repo = RelationalRepository(pool)
@@ -192,7 +192,7 @@ def test_backfill_v1_to_raes_idempotent(tmp_path: Path) -> None:
 
     db_file = tmp_path / "legacy.duckdb"
     with DatabasePool(db_path=str(db_file)) as pool:
-        pool.init_schema(Path("scripts/init_schema.sql"))
+        pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
         repo = RelationalRepository(pool)
         doc = Document(
             filename="legacy.md",

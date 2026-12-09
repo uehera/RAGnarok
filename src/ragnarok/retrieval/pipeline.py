@@ -315,10 +315,9 @@ def retrieve_and_assemble_context(
                                 chunk_id=ch.chunk_id,
                                 document_id=ch.document_id,
                                 parent_chunk_id=ch.parent_chunk_id,
-                                text=ch.content,
-                                score=0.01,
-                                rank=len(candidates) + 1,
-                                source="doc_filter_fallback",
+                                content=ch.content,
+                                fusion_score=0.01,
+                                fusion_rank=len(candidates) + 1,
                             )
                         )
         candidates = candidates[:top_n]

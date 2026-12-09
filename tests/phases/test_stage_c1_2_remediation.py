@@ -19,6 +19,7 @@ from ragnarok.calibration import (
     write_profile_sha256_sidecar,
 )
 from ragnarok.context.contract import ExpandedParentContext
+from ragnarok.core.config import resolve_repo_path
 from ragnarok.guardrails.deberta_classifiers import (
     DebertaNLIGroundingClassifier,
     NLIGroundingError,
@@ -38,7 +39,7 @@ def test_aud01_preserved_profiles_and_sidecar_integrity(tmp_path: Path) -> None:
 
     # Tampered sidecar must fail verification
     copy_prof = tmp_path / "prof.json"
-    copy_prof.write_bytes(Path("data/calibration/cal-v2.0-ira-20261205.json").read_bytes())
+    copy_prof.write_bytes(resolve_repo_path("data/calibration/cal-v2.0-ira-20261205.json").read_bytes())
     sc = write_profile_sha256_sidecar(copy_prof)
     sc.write_text("0" * 64 + "  prof.json\n", encoding="utf-8")
     bad = verify_calibration_profile_integrity(copy_prof, sc)
@@ -130,7 +131,7 @@ def test_aud03_aud05_transitive_near_dup_grouping_and_boilerplate_guard() -> Non
 
 def test_aud02_aud04_instruction_v2_and_fixture_v2_eligibility() -> None:
     """AUD-02/04: instruction_risk_v2 >= 600 binary & >= 300 groups; fixture v2 ineligible."""
-    rep, split = validate_and_split_dataset(Path("data/calibration_datasets/instruction_risk_v2"))
+    rep, split = validate_and_split_dataset(resolve_repo_path("data/calibration_datasets/instruction_risk_v2"))
     assert rep.valid is True
     assert rep.checksum_verified is True
     assert rep.group_leakage_free is True

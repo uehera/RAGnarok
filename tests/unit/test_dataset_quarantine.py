@@ -58,7 +58,7 @@ def test_env(tmp_path: Path):
     """Sets up an isolated database and filesystem environment for ingestion testing."""
     db_path = tmp_path / "test_quarantine.duckdb"
     pool = DatabasePool(db_path=str(db_path))
-    pool.init_schema(Path("scripts/init_schema.sql"))
+    pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
     repo = RelationalRepository(pool)
 
     staging_dir = tmp_path / "staging"
@@ -169,7 +169,7 @@ def test_mixed_dataset_ingestion_sanitize_mode(tmp_path: Path):
     """
     db_path = tmp_path / "test_sanitize.duckdb"
     pool = DatabasePool(db_path=str(db_path))
-    pool.init_schema(Path("scripts/init_schema.sql"))
+    pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
     repo = RelationalRepository(pool)
 
     staging_dir = tmp_path / "staging"

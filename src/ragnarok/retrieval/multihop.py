@@ -141,7 +141,7 @@ def fuse_multihop_candidates(
     ordered = sorted(merged.values(), key=lambda c: scores[c.chunk_id], reverse=True)
     selected: list[ChildResultCandidate] = []
     overflow: list[ChildResultCandidate] = []
-    doc_counts: dict[UUID, int] = {}
+    doc_counts: dict[UUID | None, int] = {}
 
     for cand in ordered:
         cnt = doc_counts.get(cand.document_id, 0)
@@ -180,11 +180,11 @@ def run_multihop_search(
         return []
 
     hop1_lists = [search_fn(sq, per_hop_k) for sq in subqueries]
-    top_passages = [
+    top_passages: list[str] = [
         cand.content
         for clist in hop1_lists
         for cand in clist[:4]
-        if getattr(cand, "content", "")
+        if cand.content
     ]
     bridge_terms = extract_bridge_terms(query, top_passages, max_terms=4)
     temporal_terms = (

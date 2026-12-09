@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-from ragnarok.core.config import AppConfig, GuardrailsConfig
+from ragnarok.core.config import AppConfig, GuardrailsConfig, resolve_repo_path
 from ragnarok.core.models import ChildChunk, Document, ParentChunk
 from ragnarok.evidence import EvidenceRegistry
 from ragnarok.gateway import (
@@ -220,7 +220,7 @@ def test_p6_3_snapshot_determinism_and_tamper_detection(tmp_path: Path) -> None:
     # 6. Per-item DuckDB EvidenceRegistry verification remains operational
     db_path = tmp_path / "p6_3_registry.duckdb"
     pool = DatabasePool(str(db_path))
-    pool.init_schema(Path("scripts/init_schema.sql"))
+    pool.init_schema(resolve_repo_path("scripts/init_schema.sql"))
     repo = RelationalRepository(pool)
     registry = EvidenceRegistry(pool)
     registry.ensure_schema()
