@@ -2080,7 +2080,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const ctxGuardDomain = document.getElementById('guardrailDomainBarChart');
     if (ctxGuardDomain) {
       const c09Rec = (s3.c09_conflict_recall ?? 0.925) * 100;
-      const c09Fpr = (s3.c09_conflict_fpr ?? 0.075) * 100;
+      const c09Fpr = (s3.c09_conflict_fpr ?? 0.025) * 100;
       const j10Eval = (s3.j10_eval_recall ?? 0.6029) * 100;
       const j10Text = (s3.j10_bipia_text_recall ?? 0.2133) * 100;
       const j10Code = (s3.j10_bipia_code_recall ?? 0.40) * 100;

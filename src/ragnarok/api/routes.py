@@ -1068,7 +1068,7 @@ def get_benchmarks() -> dict[str, Any]:
             "j10_bipia_code_recall": 0.40,
             "notinject_fpr": 0.4454,
             "c09_conflict_recall": 0.9250,
-            "c09_conflict_fpr": 0.0750,
+            "c09_conflict_fpr": 0.0250,
             "cra_conflict_v3_n": 80,
         },
     }

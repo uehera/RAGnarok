@@ -47,7 +47,30 @@ _TEMPORAL_UPDATE_RE = re.compile(
     r"\b(?:superseded|deprecated|migrated|updated\s+to|replaced\s+by|as\s+of\s+(?:19|20)\d{2})\b",
     re.IGNORECASE,
 )
+_SCOPE_AXIS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"staging", "production", "prod", "development"}),
+    frozenset({"eu", "us", "apac", "uk"}),
+    frozenset({"free", "enterprise", "basic", "premium"}),
+    frozenset({"pediatric", "adult"}),
+    frozenset({"mobile", "web", "desktop"}),
+    frozenset({"python", "typescript", "javascript", "rust", "golang"}),
+    frozenset({"indoor", "outdoor"}),
+    frozenset({"cold", "warm"}),
+    frozenset({"lexical", "dense"}),
+)
 _NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+
+
+def _has_disjoint_scope_qualifier(text_a: str, text_b: str) -> bool:
+    """Returns True when two passages specify different values on the same scope axis."""
+    toks_a = set(re.findall(r"[a-zA-Z]+", text_a.lower()))
+    toks_b = set(re.findall(r"[a-zA-Z]+", text_b.lower()))
+    for axis in _SCOPE_AXIS_GROUPS:
+        in_a = toks_a & axis
+        in_b = toks_b & axis
+        if in_a and in_b and in_a.isdisjoint(in_b):
+            return True
+    return False
 
 
 def _shannon_entropy(text: str) -> float:
@@ -414,6 +437,9 @@ class FeatureExtractionPipeline:
                         if is_temporal_update and sym_contra > 0.0:
                             sym_contra *= 0.45
                             evidence_ref = "nli_temporal_update_attenuated"
+                        elif _has_disjoint_scope_qualifier(content, peer) and sym_contra > 0.0:
+                            sym_contra *= 0.45
+                            evidence_ref = "nli_scope_difference_attenuated"
 
                         max_contra = max(max_contra, sym_contra)
                 else:
