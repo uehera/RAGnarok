@@ -122,10 +122,10 @@ After greedy selection, if `preserve_conflicts` is enabled, any admitted partner
 >
 > 1. $S \leftarrow \emptyset$, $T_{\text{cov}} \leftarrow \emptyset$, $G_{\text{seen}} \leftarrow \emptyset$, $t_{\text{used}} \leftarrow 0$, $R \leftarrow \text{list}(A)$
 > 2. **while** $R \neq \emptyset$ **do**
->    - $e^* \leftarrow \arg\max_{e \in R \,:\, t_{\text{used}} + \text{tok}(e) \le B_{\max}} \Delta(e \mid S, T_{\text{cov}}, G_{\text{seen}})$
->    - **if** $e^* =$ `None` **then break**
->    - $S \leftarrow S \cup \{e^*\}$; $R \leftarrow R \setminus \{e^*\}$; $t_{\text{used}} \leftarrow t_{\text{used}} + \text{tok}(e^*)$
->    - $T_{\text{cov}} \leftarrow T_{\text{cov}} \cup (\text{Terms}(e^*) \cap \text{Terms}(q))$; $G_{\text{seen}} \leftarrow G_{\text{seen}} \cup \{g[e^*]\}$
+>    - $\hat{e} \leftarrow \arg\max_{e \in R \,:\, t_{\text{used}} + \text{tok}(e) \le B_{\max}} \Delta(e \mid S, T_{\text{cov}}, G_{\text{seen}})$
+>    - **if** $\hat{e} =$ `None` **then break**
+>    - $S \leftarrow S \cup \{\hat{e}\}$; $R \leftarrow R \setminus \{\hat{e}\}$; $t_{\text{used}} \leftarrow t_{\text{used}} + \text{tok}(\hat{e})$
+>    - $T_{\text{cov}} \leftarrow T_{\text{cov}} \cup (\text{Terms}(\hat{e}) \cap \text{Terms}(q))$; $G_{\text{seen}} \leftarrow G_{\text{seen}} \cup \{g[\hat{e}]\}$
 > 3. $P_c \leftarrow \emptyset$
 > 4. **if** `preserve_conflicts` **then**
 >    - **for** each $(a, b) \in \Gamma$ **do**
