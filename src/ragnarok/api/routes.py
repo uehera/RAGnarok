@@ -2,22 +2,26 @@
 FastAPI Route Handlers for RAGnarok Web API.
 
 Provides:
-- POST /api/chat/stream: Server-Sent Events (SSE) token streaming with guardrail gating.
-- POST /api/query: Synchronous query synthesis and citation mapping.
+- GET  /api/health: Lightweight liveness probe.
 - GET  /api/stats: Repository chunk counts and storage health.
+- POST /api/query: Synchronous query synthesis and citation mapping.
+- POST /api/chat/stream: Server-Sent Events (SSE) token streaming with guardrail gating.
 - GET  /api/documents: List of ingested documents.
-- POST /api/ingest: Multipart document upload and ingestion.
+- POST /api/reindex: Full BM25s and TurboVec index rebuild from DuckDB.
+- POST /api/ingest: Single-file multipart upload and ingestion.
+- POST /api/ingest/batch: Multi-file multipart upload with single batch reindex.
 - GET  /api/quarantine: Audit logs of quarantined adversarial documents.
-- GET  /api/benchmarks: RAGAS formal evaluation triad scorecard.
+- GET  /api/benchmarks: RAGAS formal evaluation and Phase 6 scorecard.
+- GET  /api/benchmarks/report: Downloadable Markdown evaluation report.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
-import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import structlog
@@ -49,15 +53,17 @@ from ragnarok.storage.repository import RelationalRepository
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api")
 
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB upload safety cap
+
 
 class QueryRequest(BaseModel):
     query: str = Field(min_length=1)
-    strategy: str = Field(default="hybrid")
+    strategy: Literal["hybrid", "dense", "bm25", "lexical"] = Field(default="hybrid")
     rerank: bool = Field(default=True)
     self_rag: bool = Field(default=False)
     multi_hop: bool = Field(default=False)
-    budget: int = Field(default=4000, ge=1)
-    history: list[dict[str, str]] = Field(default_factory=list)
+    budget: int = Field(default=4000, ge=1, le=32000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=50)
 
     @field_validator("query")
     @classmethod
@@ -65,6 +71,73 @@ class QueryRequest(BaseModel):
         if not v.strip():
             raise ValueError("Query must not be empty or whitespace-only.")
         return v
+
+
+def _save_upload_bounded(
+    upload: UploadFile, upload_dir: Path, max_bytes: int | None = None
+) -> tuple[Path, str]:
+    """Writes an UploadFile to disk in chunks while enforcing a hard byte limit."""
+    limit = _MAX_UPLOAD_BYTES if max_bytes is None else max_bytes
+    safe_filename = Path(upload.filename or "upload.txt").name or "upload.txt"
+    target_path = upload_dir / f"{uuid4().hex[:8]}_{safe_filename}"
+    written = 0
+    try:
+        with target_path.open("wb") as buffer:
+            while chunk := upload.file.read(65536):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file '{safe_filename}' exceeds {limit // (1024 * 1024)} MiB limit.",
+                    )
+                buffer.write(chunk)
+    except HTTPException:
+        target_path.unlink(missing_ok=True)
+        raise
+    return target_path, safe_filename
+
+
+@functools.lru_cache(maxsize=1)
+def _cached_ragas_eval() -> dict[str, Any]:
+    """Caches deterministic RAGAS benchmark evaluation across /api/benchmarks requests."""
+    runner = RagasBenchmarkRunner()
+    report = runner.run_deterministic_eval()
+    return {
+        "total_cases": report.total_cases,
+        "passed_cases": report.passed_cases,
+        "all_passed": report.all_passed,
+        "thresholds": {
+            "context_precision": runner.thresholds.context_precision,
+            "context_recall": runner.thresholds.context_recall,
+            "faithfulness": runner.thresholds.faithfulness,
+            "answer_relevancy": runner.thresholds.answer_relevancy,
+        },
+        "mean_scores": {
+            "context_precision": report.mean_context_precision,
+            "context_recall": report.mean_context_recall,
+            "faithfulness": report.mean_faithfulness,
+            "answer_relevancy": report.mean_answer_relevancy,
+        },
+        "cases": [
+            {
+                "case_id": r.case_id,
+                "category": r.category,
+                "query": r.query,
+                "context_precision": r.context_precision,
+                "context_recall": r.context_recall,
+                "faithfulness": r.faithfulness,
+                "answer_relevancy": r.answer_relevancy,
+                "passed": r.passed,
+            }
+            for r in report.results
+        ],
+    }
+
+
+@router.get("/health")
+def get_health() -> dict[str, str]:
+    """Lightweight liveness probe with zero disk or database I/O."""
+    return {"status": "ok", "service": "ragnarok-api", "version": "1.0.0"}
 
 
 @router.get("/stats")
@@ -656,11 +729,7 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
     upload_dir = resolve_repo_path("data/uploads")
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_filename = Path(file.filename or "upload.txt").name
-    target_path = upload_dir / f"{uuid4().hex[:8]}_{safe_filename}"
-
-    with target_path.open("wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    target_path, safe_filename = _save_upload_bounded(file, upload_dir)
 
     config = load_config()
     try:
@@ -704,6 +773,7 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
         }
 
     except Exception as exc:
+        target_path.unlink(missing_ok=True)
         logger.error(
             "Ingestion failed", error_code="INGESTION_FAILED", error_type=type(exc).__name__
         )
@@ -730,11 +800,8 @@ async def upload_and_ingest_batch(files: list[UploadFile] = File(...)) -> dict[s
 
     try:
         for upload in files:
-            safe_filename = Path(upload.filename or "upload.txt").name
-            target_path = upload_dir / f"{uuid4().hex[:8]}_{safe_filename}"
+            target_path, safe_filename = _save_upload_bounded(upload, upload_dir)
             temp_paths.append(target_path)
-            with target_path.open("wb") as buffer:
-                shutil.copyfileobj(upload.file, buffer)
 
             doc, is_duplicate = await loop.run_in_executor(
                 None,
@@ -799,8 +866,12 @@ def list_quarantine_incidents() -> list[dict[str, Any]]:
                 elif "timestamp" not in data and "quarantined_at" in data:
                     data["timestamp"] = data["quarantined_at"]
                 incidents.append(data)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                "Skipping unreadable quarantine metadata file",
+                file=meta_file.name,
+                error=str(exc),
+            )
     return incidents
 
 
@@ -810,41 +881,10 @@ def get_benchmarks() -> dict[str, Any]:
     base_dir = Path(__file__).resolve().parents[3]
     report_dir = base_dir / "notes" / "report"
 
-    # 1. Base Ragas Evaluation
+    # 1. Base Ragas Evaluation (cached deterministic run)
     ragas_data: dict[str, Any] = {}
     try:
-        runner = RagasBenchmarkRunner()
-        report = runner.run_deterministic_eval()
-        ragas_data = {
-            "total_cases": report.total_cases,
-            "passed_cases": report.passed_cases,
-            "all_passed": report.all_passed,
-            "thresholds": {
-                "context_precision": runner.thresholds.context_precision,
-                "context_recall": runner.thresholds.context_recall,
-                "faithfulness": runner.thresholds.faithfulness,
-                "answer_relevancy": runner.thresholds.answer_relevancy,
-            },
-            "mean_scores": {
-                "context_precision": report.mean_context_precision,
-                "context_recall": report.mean_context_recall,
-                "faithfulness": report.mean_faithfulness,
-                "answer_relevancy": report.mean_answer_relevancy,
-            },
-            "cases": [
-                {
-                    "case_id": r.case_id,
-                    "category": r.category,
-                    "query": r.query,
-                    "context_precision": r.context_precision,
-                    "context_recall": r.context_recall,
-                    "faithfulness": r.faithfulness,
-                    "answer_relevancy": r.answer_relevancy,
-                    "passed": r.passed,
-                }
-                for r in report.results
-            ],
-        }
+        ragas_data = _cached_ragas_eval()
     except Exception as exc:
         logger.warning("Could not compute live Ragas metrics", error=str(exc))
 

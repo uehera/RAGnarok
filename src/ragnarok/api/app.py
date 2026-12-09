@@ -6,6 +6,7 @@ Serves RESTful APIs, SSE event streams, and static single-page interface.
 
 from __future__ import annotations
 
+import hmac
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
-        allow_credentials=True,
+        allow_credentials="*" not in allowed_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -61,7 +62,7 @@ def create_app() -> FastAPI:
             auth_header = request.headers.get("Authorization") or ""
             if auth_header.startswith("Bearer "):
                 provided = auth_header[len("Bearer ") :].strip()
-            if provided != expected:
+            if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
                 return JSONResponse(
                     status_code=401, content={"detail": "Invalid or missing API key"}
                 )

@@ -466,3 +466,31 @@ def test_api_chat_stream_self_rag_direct_generate() -> None:
             lines = [line for line in response.iter_lines() if line]
             assert any("DIRECT_GENERATE" in line for line in lines)
             assert any("[DONE]" in line for line in lines)
+
+
+def test_api_health_and_query_validation_bounds() -> None:
+    """Verifies GET /api/health and strict 422 bounds on strategy and budget."""
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "service": "ragnarok-api", "version": "1.0.0"}
+
+    bad_strategy = client.post("/api/query", json={"query": "hello", "strategy": "invalid_mode"})
+    assert bad_strategy.status_code == 422
+
+    bad_budget = client.post("/api/query", json={"query": "hello", "budget": 999999})
+    assert bad_budget.status_code == 422
+
+
+def test_api_ingest_enforces_upload_size_limit(tmp_path: Path) -> None:
+    """Verifies oversized uploads return 413 and temporary files are cleaned up."""
+    with (
+        patch("ragnarok.api.routes._MAX_UPLOAD_BYTES", 32),
+        patch("ragnarok.api.routes.resolve_repo_path", return_value=tmp_path),
+    ):
+        oversized = io.BytesIO(b"A" * 128)
+        resp = client.post(
+            "/api/ingest",
+            files={"file": ("oversized.txt", oversized, "text/plain")},
+        )
+        assert resp.status_code == 413
+        assert list(tmp_path.glob("*_oversized.txt")) == []
