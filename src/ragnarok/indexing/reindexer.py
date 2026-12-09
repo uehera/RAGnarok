@@ -14,6 +14,7 @@ from uuid import UUID
 import structlog
 
 from ragnarok.core.config import AppConfig, resolve_repo_path
+from ragnarok.core.models import ChildChunk
 from ragnarok.indexing.dense import DenseIndex, EmbedderProtocol
 from ragnarok.indexing.lexical import LexicalIndex
 from ragnarok.storage.repository import RelationalRepository
@@ -111,6 +112,7 @@ class ReindexService:
             return len(all_chunks)
 
         # 1. Incremental dense vector update
+        all_chunks: list[ChildChunk] | None = None
         dense_idx = DenseIndex.load(
             index_dir=self.dense_index_dir,
             config=self.config.dense_retrieval,
@@ -124,8 +126,9 @@ class ReindexService:
             dense_idx.add_chunks(new_chunks)
         dense_idx.save(self.dense_index_dir)
 
-        # 2. Fast lexical index update
-        all_chunks = self.repository.get_all_child_chunks()
+        # 2. Fast lexical index update (reuse fetched chunks if already queried)
+        if all_chunks is None:
+            all_chunks = self.repository.get_all_child_chunks()
         lexical_idx = LexicalIndex(config=self.config.lexical_retrieval)
         lexical_idx.build(all_chunks)
         lexical_idx.save(self.bm25_index_dir)

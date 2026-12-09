@@ -9,7 +9,10 @@ with TurboVec's IdMapIndex for similarity search and metadata allowlists.
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -171,6 +174,26 @@ class DenseIndex:
         """Returns True if the index contains zero vectors."""
         return len(self.index) == 0
 
+    def _embed_and_normalize(self, chunks: list[ChildChunk]) -> np.ndarray:
+        """Embeds chunk texts in configured batches, validates dimension, and applies cosine norm."""
+        texts = [chunk.content for chunk in chunks]
+        batch_size = self.config.batch_size
+        all_vectors_list: list[np.ndarray] = []
+        for i in range(0, len(texts), batch_size):
+            batch_texts = texts[i : i + batch_size]
+            batch_vecs = self.embedder.embed_texts(batch_texts)
+            if batch_vecs.shape[1] != self.config.vector_dimension:
+                raise ValueError(
+                    f"Generated embedding dimension {batch_vecs.shape[1]} does not match "
+                    f"configured vector_dimension {self.config.vector_dimension}"
+                )
+            all_vectors_list.append(batch_vecs)
+
+        vectors = np.concatenate(all_vectors_list, axis=0)
+        if self.config.similarity_metric.lower() == "cosine":
+            vectors = l2_normalize(vectors)
+        return np.ascontiguousarray(vectors, dtype=np.float32)
+
     def build(self, chunks: list[ChildChunk]) -> None:
         """
         Builds or rebuilds the dense vector index from child chunk records:
@@ -185,39 +208,16 @@ class DenseIndex:
             self.id_map = VectorIdMap()
             return
 
-        texts = [chunk.content for chunk in chunks]
-        batch_size = self.config.batch_size
-
-        all_vectors_list: list[np.ndarray] = []
-        for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i : i + batch_size]
-            batch_vecs = self.embedder.embed_texts(batch_texts)
-
-            # Validate vector dimensions
-            if batch_vecs.shape[1] != self.config.vector_dimension:
-                raise ValueError(
-                    f"Generated embedding dimension {batch_vecs.shape[1]} does not match "
-                    f"configured vector_dimension {self.config.vector_dimension}"
-                )
-            all_vectors_list.append(batch_vecs)
-
-        vectors = np.concatenate(all_vectors_list, axis=0)
-
-        # Apply cosine normalization if configured
-        if self.config.similarity_metric.lower() == "cosine":
-            vectors = l2_normalize(vectors)
+        vectors = self._embed_and_normalize(chunks)
 
         # Fresh index and handle mapping
         self.index = IdMapIndex(bit_width=4)
         self.id_map = VectorIdMap()
 
-        handles = np.array(
+        handles = np.ascontiguousarray(
             [self.id_map.register(chunk.chunk_id) for chunk in chunks],
             dtype=np.uint64,
         )
-
-        vectors = np.ascontiguousarray(vectors, dtype=np.float32)
-        handles = np.ascontiguousarray(handles, dtype=np.uint64)
 
         self.index.add_with_ids(vectors, handles)
 
@@ -239,33 +239,11 @@ class DenseIndex:
         if not new_chunks:
             return 0
 
-        texts = [chunk.content for chunk in new_chunks]
-        batch_size = self.config.batch_size
-
-        all_vectors_list: list[np.ndarray] = []
-        for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i : i + batch_size]
-            batch_vecs = self.embedder.embed_texts(batch_texts)
-
-            if batch_vecs.shape[1] != self.config.vector_dimension:
-                raise ValueError(
-                    f"Generated embedding dimension {batch_vecs.shape[1]} does not match "
-                    f"configured vector_dimension {self.config.vector_dimension}"
-                )
-            all_vectors_list.append(batch_vecs)
-
-        vectors = np.concatenate(all_vectors_list, axis=0)
-
-        if self.config.similarity_metric.lower() == "cosine":
-            vectors = l2_normalize(vectors)
-
-        handles = np.array(
+        vectors = self._embed_and_normalize(new_chunks)
+        handles = np.ascontiguousarray(
             [self.id_map.register(chunk.chunk_id) for chunk in new_chunks],
             dtype=np.uint64,
         )
-
-        vectors = np.ascontiguousarray(vectors, dtype=np.float32)
-        handles = np.ascontiguousarray(handles, dtype=np.uint64)
 
         self.index.add_with_ids(vectors, handles)
 
@@ -279,18 +257,38 @@ class DenseIndex:
 
     def save(self, index_dir: Path | str) -> None:
         """
-        Persists TurboVec index file and ID mapping table to data/indexes/dense/.
+        Atomically persists TurboVec index file, manifest, and ID mapping table to data/indexes/dense/.
         """
         dir_path = Path(index_dir)
         dir_path.mkdir(parents=True, exist_ok=True)
 
-        index_file = dir_path / "index.tvim"
-        id_map_file = dir_path / "id_map.json"
+        with tempfile.TemporaryDirectory(prefix=".dense_stage_", dir=str(dir_path.parent)) as tmp_str:
+            stage_dir = Path(tmp_str)
+            self.index.write(str(stage_dir / "index.tvim"))
+            self.id_map.save(stage_dir / "id_map.json")
+            manifest = {
+                "format_version": 1,
+                "backend": "turbovec",
+                "vector_count": len(self.index),
+                "vector_dimension": self.config.vector_dimension,
+                "similarity_metric": self.config.similarity_metric,
+                "model": self.config.model,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            (stage_dir / "manifest.json").write_text(
+                json.dumps(manifest, indent=2), encoding="utf-8"
+            )
 
-        # Write TurboVec binary index
-        self.index.write(str(index_file))
-        # Write JSON sidecar ID mapping
-        self.id_map.save(id_map_file)
+            for existing in dir_path.iterdir():
+                if existing.name == ".gitkeep":
+                    continue
+                if existing.is_dir():
+                    shutil.rmtree(existing, ignore_errors=True)
+                else:
+                    existing.unlink(missing_ok=True)
+
+            for staged in stage_dir.iterdir():
+                shutil.move(str(staged), str(dir_path / staged.name))
 
         logger.info(
             "Persisted TurboVec dense index",
@@ -306,7 +304,8 @@ class DenseIndex:
         embedder: EmbedderProtocol | None = None,
     ) -> DenseIndex:
         """
-        Loads a persisted TurboVec index and ID mapping from disk.
+        Loads a persisted TurboVec index and ID mapping from disk,
+        verifying handle-to-vector parity.
         """
         dir_path = Path(index_dir)
         index_file = dir_path / "index.tvim"
@@ -317,6 +316,14 @@ class DenseIndex:
 
         index = IdMapIndex.load(str(index_file))
         id_map = VectorIdMap.load(id_map_file)
+
+        if len(index) != len(id_map):
+            logger.warning(
+                "TurboVec index/id_map count mismatch; returning empty index",
+                index_count=len(index),
+                id_map_count=len(id_map),
+            )
+            return cls(config=config, embedder=embedder)
 
         logger.info(
             "Loaded TurboVec dense index from disk",

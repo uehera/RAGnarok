@@ -459,3 +459,64 @@ def test_incremental_document_reindex(
     assert len(updated_dense.id_map) == 2
     assert updated_dense.id_map.get_uint64(c1.chunk_id) is not None
     assert updated_dense.id_map.get_uint64(c2.chunk_id) is not None
+
+
+def test_index_manifest_parity_and_empty_cleanup(tmp_path: Path) -> None:
+    """Verifies atomic manifest creation, parity validation on load, and empty cleanup."""
+    import json
+
+    bm25_dir = tmp_path / "bm25"
+    dense_dir = tmp_path / "dense"
+    bm25_dir.mkdir(parents=True)
+    (bm25_dir / ".gitkeep").write_text("", encoding="utf-8")
+
+    doc_id = uuid4()
+    parent_id = uuid4()
+    chunks = [
+        ChildChunk(
+            chunk_id=uuid4(),
+            document_id=doc_id,
+            parent_chunk_id=parent_id,
+            content="DuckDB and BM25s index parity check.",
+            chunk_index=0,
+        )
+    ]
+
+    # 1. Build and save lexical index -> manifest.json written
+    lex = LexicalIndex()
+    lex.build(chunks)
+    lex.save(bm25_dir)
+    manifest_file = bm25_dir / "manifest.json"
+    assert manifest_file.exists()
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    assert manifest["backend"] == "bm25s"
+    assert manifest["chunk_count"] == 1
+
+    # Corrupt manifest count -> load returns empty index safely
+    manifest["chunk_count"] = 99
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    assert LexicalIndex.load(bm25_dir).is_empty is True
+
+    # Empty build + save purges stale artifacts while keeping .gitkeep
+    empty_lex = LexicalIndex()
+    empty_lex.build([])
+    empty_lex.save(bm25_dir)
+    assert (bm25_dir / ".gitkeep").exists()
+    assert not (bm25_dir / "chunk_ids.json").exists()
+    assert json.loads(manifest_file.read_text(encoding="utf-8"))["chunk_count"] == 0
+
+    # 2. Dense index manifest and parity check
+    embedder = DeterministicEmbedder(dimension=384)
+    dense = DenseIndex(embedder=embedder)
+    dense.build(chunks)
+    dense.save(dense_dir)
+    dense_manifest = json.loads((dense_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert dense_manifest["backend"] == "turbovec"
+    assert dense_manifest["vector_count"] == 1
+    assert not DenseIndex.load(dense_dir, embedder=embedder).is_empty
+
+    # Corrupt id_map count -> load returns empty index safely
+    (dense_dir / "id_map.json").write_text(
+        json.dumps({"uuid_to_id": {}, "next_id": 1}), encoding="utf-8"
+    )
+    assert DenseIndex.load(dense_dir, embedder=embedder).is_empty is True

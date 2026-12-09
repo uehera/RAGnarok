@@ -259,7 +259,13 @@ def get_db_pool(db_path: str = "data/db/ragnarok.duckdb") -> DatabasePool:
     else:
         normalized = db_path
 
-    canonical = normalized if normalized == ":memory:" else str(Path(normalized).resolve())
+    if normalized == ":memory:":
+        canonical = ":memory:"
+    else:
+        path_obj = Path(normalized).expanduser()
+        if not path_obj.is_absolute():
+            path_obj = _REPO_ROOT / path_obj
+        canonical = str(path_obj.resolve())
     assert_safe_db_path(canonical)
     with _POOL_REGISTRY_LOCK:
         pool = _POOL_REGISTRY.get(canonical)

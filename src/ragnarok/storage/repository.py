@@ -436,45 +436,70 @@ class RelationalRepository:
             simulate_failure_at_chunk: Optional index to simulate an error for chaos testing.
         """
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            for parent in parent_chunks:
-                cur.execute(
+            if parent_chunks:
+                cur.executemany(
                     """
                     INSERT INTO parent_chunks (
                         parent_chunk_id, document_id, content, parent_index, heading_path
                     )
                     VALUES (%s, %s, %s, %s, %s);
                     """,
-                    (
-                        parent.parent_chunk_id,
-                        parent.document_id,
-                        parent.content,
-                        parent.parent_index,
-                        parent.heading_path,
-                    ),
+                    [
+                        (
+                            parent.parent_chunk_id,
+                            parent.document_id,
+                            parent.content,
+                            parent.parent_index,
+                            parent.heading_path,
+                        )
+                        for parent in parent_chunks
+                    ],
                 )
 
-            for i, child in enumerate(child_chunks):
-                if simulate_failure_at_chunk is not None and i == simulate_failure_at_chunk:
-                    raise RuntimeError(
-                        f"Simulated failure at chunk index {i} during atomic persistence"
+            if child_chunks:
+                if simulate_failure_at_chunk is None:
+                    cur.executemany(
+                        """
+                        INSERT INTO chunks (
+                            chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s);
+                        """,
+                        [
+                            (
+                                child.chunk_id,
+                                child.document_id,
+                                child.parent_chunk_id,
+                                child.content,
+                                child.chunk_index,
+                                child.heading_path,
+                            )
+                            for child in child_chunks
+                        ],
                     )
+                else:
+                    for i, child in enumerate(child_chunks):
+                        if i == simulate_failure_at_chunk:
+                            raise RuntimeError(
+                                f"Simulated failure at chunk index {i} during atomic persistence"
+                            )
 
-                cur.execute(
-                    """
-                    INSERT INTO chunks (
-                        chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s);
-                    """,
-                    (
-                        child.chunk_id,
-                        child.document_id,
-                        child.parent_chunk_id,
-                        child.content,
-                        child.chunk_index,
-                        child.heading_path,
-                    ),
-                )
+                        cur.execute(
+                            """
+                            INSERT INTO chunks (
+                                chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s);
+                            """,
+                            (
+                                child.chunk_id,
+                                child.document_id,
+                                child.parent_chunk_id,
+                                child.content,
+                                child.chunk_index,
+                                child.heading_path,
+                            ),
+                        )
 
             if job_id is not None:
                 cur.execute(

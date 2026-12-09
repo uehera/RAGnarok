@@ -90,17 +90,25 @@ def _load_cached_dense(path: Path, config: Any) -> DenseIndex:
         return idx
 
 
-def extract_document_filter(query: str, repo: RelationalRepository | None) -> str | None:
+def extract_document_filter(
+    query: str,
+    repo: RelationalRepository | None,
+    all_docs: list[Any] | None = None,
+) -> str | None:
     """
     Extracts a target document filter if the query explicitly references
     a document filename or stem present in the repository.
     """
-    if not repo:
+    if not repo and all_docs is None:
         return None
     try:
-        all_docs = repo.list_all_documents() if hasattr(repo, "list_all_documents") else []
+        docs = (
+            all_docs
+            if all_docs is not None
+            else (repo.list_all_documents() if repo and hasattr(repo, "list_all_documents") else [])
+        )
         query_lower = query.lower()
-        for doc in all_docs:
+        for doc in docs:
             fn = doc.filename.lower()
             if fn in query_lower:
                 return doc.filename
@@ -192,8 +200,10 @@ def retrieve_and_assemble_context(
     # 1. Retrieval Stage
     start_retrieval = time.perf_counter()
 
+    cached_docs: list[Any] | None = None
     if doc_filter is None and repo:
-        doc_filter = extract_document_filter(query, repo)
+        cached_docs = repo.list_all_documents() if hasattr(repo, "list_all_documents") else []
+        doc_filter = extract_document_filter(query, repo, all_docs=cached_docs)
         if doc_filter:
             logger.info("Auto-detected target document filter from query", doc_filter=doc_filter)
 
@@ -238,9 +248,19 @@ def retrieve_and_assemble_context(
         search_fn = lambda q, k: fusion_svc.search(query=q, top_k=k)  # noqa: E731
     elif strategy == "dense" and dense_searcher:
         search_fn = lambda q, k: dense_searcher.search(query=q, top_k=k)  # noqa: E731
-    elif (strategy in ("bm25", "lexical") and lex_searcher) or lex_searcher:
+    elif strategy in ("bm25", "lexical") and lex_searcher:
+        search_fn = lambda q, k: lex_searcher.search(query=q, top_k=k)  # noqa: E731
+    elif lex_searcher:
+        logger.warning(
+            "Requested retrieval strategy unavailable; degrading to lexical search",
+            requested_strategy=strategy,
+        )
         search_fn = lambda q, k: lex_searcher.search(query=q, top_k=k)  # noqa: E731
     elif dense_searcher:
+        logger.warning(
+            "Requested retrieval strategy unavailable; degrading to dense search",
+            requested_strategy=strategy,
+        )
         search_fn = lambda q, k: dense_searcher.search(query=q, top_k=k)  # noqa: E731
 
     if search_fn is not None:
@@ -261,7 +281,11 @@ def retrieve_and_assemble_context(
     # Filter candidates by document scope if active
     if doc_filter and repo:
         doc_pattern = doc_filter.strip().lower()
-        all_docs = repo.list_all_documents() if hasattr(repo, "list_all_documents") else []
+        all_docs = (
+            cached_docs
+            if cached_docs is not None
+            else (repo.list_all_documents() if hasattr(repo, "list_all_documents") else [])
+        )
         matching_doc_ids = {
             d.document_id
             for d in all_docs

@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import shutil
+import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -114,23 +117,66 @@ class LexicalIndex:
 
     def save(self, index_dir: Path | str) -> None:
         """
-        Persists BM25s index artifacts and ordered UUID mapping table to disk.
+        Atomically persists BM25s index artifacts, manifest, and ordered UUID mapping table.
+        Purges stale artifacts (while preserving .gitkeep) when the index is empty.
         """
         dir_path = Path(index_dir)
         dir_path.mkdir(parents=True, exist_ok=True)
 
-        if self.retriever is not None and len(self.chunk_ids) > 0:
-            self.retriever.save(str(dir_path))
-            mapping_path = dir_path / "chunk_ids.json"
-            mapping_path.write_text(
+        if self.retriever is None or len(self.chunk_ids) == 0:
+            for item in dir_path.iterdir():
+                if item.name == ".gitkeep":
+                    continue
+                if item.is_dir():
+                    shutil.rmtree(item, ignore_errors=True)
+                else:
+                    item.unlink(missing_ok=True)
+            manifest = {
+                "format_version": 1,
+                "backend": "bm25s",
+                "chunk_count": 0,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            (dir_path / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            logger.info("Cleared BM25s lexical index (0 chunks)", directory=str(dir_path))
+            return
+
+        with tempfile.TemporaryDirectory(prefix=".bm25_stage_", dir=str(dir_path.parent)) as tmp_str:
+            stage_dir = Path(tmp_str)
+            self.retriever.save(str(stage_dir))
+            (stage_dir / "chunk_ids.json").write_text(
                 json.dumps([str(uid) for uid in self.chunk_ids]),
                 encoding="utf-8",
             )
-            logger.info(
-                "Persisted BM25s lexical index",
-                directory=str(dir_path),
-                chunk_count=len(self.chunk_ids),
+            manifest = {
+                "format_version": 1,
+                "backend": "bm25s",
+                "chunk_count": len(self.chunk_ids),
+                "case": self.config.case,
+                "stop_words_removed": self.config.stop_words_removed,
+                "stemming_enabled": self.config.stemming_enabled,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            (stage_dir / "manifest.json").write_text(
+                json.dumps(manifest, indent=2), encoding="utf-8"
             )
+
+            for existing in dir_path.iterdir():
+                if existing.name == ".gitkeep":
+                    continue
+                if existing.is_dir():
+                    shutil.rmtree(existing, ignore_errors=True)
+                else:
+                    existing.unlink(missing_ok=True)
+
+            for staged in stage_dir.iterdir():
+                shutil.move(str(staged), str(dir_path / staged.name))
+
+        logger.info(
+            "Persisted BM25s lexical index",
+            directory=str(dir_path),
+            chunk_count=len(self.chunk_ids),
+        )
 
     @classmethod
     def load(
@@ -139,7 +185,8 @@ class LexicalIndex:
         config: LexicalRetrievalConfig | None = None,
     ) -> LexicalIndex:
         """
-        Loads a persisted BM25s index and its ordered UUID mapping from disk.
+        Loads a persisted BM25s index and its ordered UUID mapping from disk,
+        verifying manifest and mapping parity.
         """
         dir_path = Path(index_dir)
         mapping_path = dir_path / "chunk_ids.json"
@@ -147,7 +194,30 @@ class LexicalIndex:
         if not dir_path.exists() or not mapping_path.exists():
             return cls(config=config)
 
-        chunk_ids = [UUID(uid) for uid in json.loads(mapping_path.read_text(encoding="utf-8"))]
+        try:
+            chunk_ids = [UUID(uid) for uid in json.loads(mapping_path.read_text(encoding="utf-8"))]
+        except Exception as exc:
+            logger.warning("Corrupt BM25s chunk_ids.json; returning empty index", error=str(exc))
+            return cls(config=config)
+
+        if not chunk_ids:
+            return cls(config=config)
+
+        manifest_path = dir_path / "manifest.json"
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                expected_count = manifest.get("chunk_count")
+                if isinstance(expected_count, int) and expected_count != len(chunk_ids):
+                    logger.warning(
+                        "BM25s manifest chunk_count mismatch; returning empty index",
+                        expected=expected_count,
+                        actual=len(chunk_ids),
+                    )
+                    return cls(config=config)
+            except Exception as exc:
+                logger.warning("Corrupt BM25s manifest.json", error=str(exc))
+
         retriever = bm25s.BM25.load(str(dir_path), load_corpus=False)
 
         logger.info(
