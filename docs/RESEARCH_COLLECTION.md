@@ -46,14 +46,16 @@ Evaluated on the exact same BM25s + `BAAI/bge-small-en-v1.5` index in `src/ragna
 | **Null Rejection** | `100.0%` | `100.0%` | `0.0%` |
 | **Latency (mean / p50)** | `63.28 / 63.27 ms` | `101.37 / 99.64 ms` | `+38.09 / +36.37 ms` |
 
-### 3.1 Live Groq Multi-Hop Generation Probe (`N = 9` balanced)
-Evaluated `DEFAULT_GROUNDED_SYSTEM_PROMPT` vs. `MULTIHOP_TEMPORAL_ADDENDUM` on `9` `MultiHop-RAG` queries (`3` comparison, `3` temporal, `3` inference) with live Groq (`groq/qwen/qwen3.8-27b`, `temperature=0.0`):
+### 3.1 Live Groq Multi-Hop Generation Probe (`N = 20` balanced)
+Evaluated `DEFAULT_GROUNDED_SYSTEM_PROMPT` vs. `MULTIHOP_TEMPORAL_ADDENDUM` on `20` `MultiHop-RAG` queries (`7` comparison, `7` temporal, `6` inference) with live Groq (`groq/qwen/qwen3.8-27b`, `temperature=0.0`):
 
 | Metric | Baseline Prompt | Phase B Addendum | Delta |
 | :--- | :---: | :---: | :---: |
-| **Overall Accuracy** | `55.56%` (`5/9`) | `55.56%` (`5/9`) | `0.0%` |
-| **Temporal Accuracy** | `66.67%` (`2/3`) | **`100.0%`** (`3/3`) | **+33.33%** |
-| **Multi-Source Citation Rate (`>= 2` sources)** | `22.22%` (`2/9`) | **`33.33%`** (`3/9`) | **+11.11% (+50% rel.)** |
+| **Overall Accuracy** | `70.00%` (`14/20`) | **`75.00%`** (`15/20`) | **+5.00%** |
+| **Temporal Accuracy** | `85.71%` (`6/7`) | **`100.0%`** (`7/7`) | **+14.29%** |
+| **Inference Accuracy** | `83.33%` (`5/6`) | `83.33%` (`5/6`) | `0.0%` |
+| **Comparison Accuracy** | `42.86%` (`3/7`) | `42.86%` (`3/7`) | `0.0%` |
+| **Non-Refusal Rate** | `95.00%` (`19/20`) | `95.00%` (`19/20`) | `0.0%` |
 | **Ghost Citation Rate** | **`0.00%`** | **`0.00%`** | `0.0%` |
 
 ---

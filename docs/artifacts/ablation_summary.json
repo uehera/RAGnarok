@@ -58,27 +58,27 @@
   },
   "phase_b_multihop_generation_groq_probe": {
     "model": "groq/qwen/qwen3.8-27b",
-    "n": 9,
+    "n": 20,
     "baseline_prompt": {
-      "accuracy": 0.5556,
-      "non_refusal": 0.8889,
-      "multi_source_cite_rate": 0.2222,
+      "accuracy": 0.7,
+      "non_refusal": 0.95,
+      "multi_source_cite_rate": 0.65,
       "ghost_citation_rate": 0.0,
       "by_type": {
-        "comparison_query": "0/3",
-        "temporal_query": "2/3",
-        "inference_query": "3/3"
+        "comparison_query": "3/7",
+        "temporal_query": "6/7",
+        "inference_query": "5/6"
       }
     },
     "phase_b_addendum": {
-      "accuracy": 0.5556,
-      "non_refusal": 0.8889,
-      "multi_source_cite_rate": 0.3333,
+      "accuracy": 0.75,
+      "non_refusal": 0.95,
+      "multi_source_cite_rate": 0.55,
       "ghost_citation_rate": 0.0,
       "by_type": {
-        "comparison_query": "0/3",
-        "temporal_query": "3/3",
-        "inference_query": "2/3"
+        "comparison_query": "3/7",
+        "temporal_query": "7/7",
+        "inference_query": "5/6"
       }
     }
   },
