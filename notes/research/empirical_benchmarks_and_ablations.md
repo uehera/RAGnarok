@@ -55,18 +55,18 @@ flowchart LR
 > **Require:** Query $q$, hybrid search function $\mathcal{S}(\cdot, k)$
 > **Ensure:** Fused multi-hop candidate list $C_{\text{fused}}$
 >
-> 1. $Q_{\text{sub}} \leftarrow \text{decompose\_multihop\_clauses}(q)$
+> 1. $Q_{\text{sub}} \leftarrow$ `decompose_multihop_clauses`$(q)$
 > 2. **if** $Q_{\text{sub}} = \emptyset$ **then return** $[]$
 > 3. $L_1 \leftarrow [\mathcal{S}(sq, k_{\text{hop}}) \text{ for } sq \in Q_{\text{sub}}]$
-> 4. $P_{\text{top}} \leftarrow \text{top } 4 \text{ non-empty passages per list in } L_1$
-> 5. $B \leftarrow \text{extract\_bridge\_terms}(q, P_{\text{top}}, \text{max\_terms}=4)$
-> 6. $T \leftarrow \text{extract\_temporal\_anchors}(q, P_{\text{top}}, \text{max\_terms}=3)$ **if** $\text{is\_temporal\_query}(q)$ **else** $[]$
-> 7. $A_{\text{comb}} \leftarrow \text{unique\_ordered}(B \parallel T)[:5]$
+> 4. $P_{\text{top}} \leftarrow$ top $4$ non-empty passages per list in $L_1$
+> 5. $B \leftarrow$ `extract_bridge_terms`$(q, P_{\text{top}}, \text{max}=4)$
+> 6. $T \leftarrow$ `extract_temporal_anchors`$(q, P_{\text{top}}, \text{max}=3)$ **if** `is_temporal_query`$(q)$ **else** $[]$
+> 7. $A_{\text{comb}} \leftarrow$ `unique_ordered`$(B \parallel T)[:5]$
 > 8. $L_{\text{all}} \leftarrow L_1$
 > 9. **if** $A_{\text{comb}} \neq \emptyset$ **then**
->    - $q_{\text{bridge}} \leftarrow q + \text{`` ''} + \text{join}(A_{\text{comb}})$
+>    - $q_{\text{bridge}} \leftarrow q + \text{`` ''} +$ `join`$(A_{\text{comb}})$
 >    - $L_{\text{all}} \leftarrow L_{\text{all}} \parallel [\mathcal{S}(q_{\text{bridge}}, k_{\text{hop}})]$
-> 10. **return** $\text{fuse\_multihop\_candidates}(L_{\text{all}}, k=60, \text{max\_per\_doc}=2, \text{top\_k}=k_{\text{final}})$
+> 10. **return** `fuse_multihop_candidates`$(L_{\text{all}}, k=60, \text{maxPerDoc}=2, \text{topK}=k_{\text{final}})$
 
 *Walkthrough & Complexity:* Clause decomposition executes $|Q_{\text{sub}}|$ Hop-1 hybrid searches plus at most one Hop-2 bridge query over up to $5$ extracted entity/temporal anchors, adding $+36.37\text{ ms}$ p50 latency (`63.27 ms` $\rightarrow$ `99.64 ms`) while lifting `Joint Recall@20` by $+6.67\%$ (`77.33%` $\rightarrow$ `84.00%`).
 
