@@ -86,14 +86,14 @@ Passages linked by `SAME_ORIGIN`, `DERIVED_FROM`, or `OVERLAPS` are collapsed vi
 >
 > 1. $V \leftarrow \{\text{Node}(e) : e \in A\}$, $E \leftarrow \emptyset$
 > 2. **for** each pair $(e_i, e_j) \in A \times A$ with $i < j$ **do**
->    - **if** `SamePublisherOrDoc`$(e_i, e_j)$ **then** $E \leftarrow E \cup \{(e_i, e_j,$ `SAME_ORIGIN` $)\}$
->    - **if** `DerivedOrHighOverlap`$(e_i, e_j)$ **then** $E \leftarrow E \cup \{(e_i, e_j,$ `OVERLAPS` / `DERIVED_FROM` $)\}$
->    - **if** `Contradicts`$(e_i, e_j, C_{\text{out}})$ **then** $E \leftarrow E \cup \{(e_i, e_j,$ `CONTRADICTS` $)\}$
+>    - **if** `SamePublisherOrDoc`$(e_i, e_j)$ **then** $E \leftarrow$ `AddEdge(`$E, e_i, e_j,$ `SAME_ORIGIN)`
+>    - **if** `DerivedOrHighOverlap`$(e_i, e_j)$ **then** $E \leftarrow$ `AddEdge(`$E, e_i, e_j,$ `OVERLAPS / DERIVED_FROM)`
+>    - **if** `Contradicts`$(e_i, e_j, C_{\text{out}})$ **then** $E \leftarrow$ `AddEdge(`$E, e_i, e_j,$ `CONTRADICTS)`
 > 3. Initialize `DisjointSet`$(A)$
 > 4. **for** each $(u, v, \tau) \in E$ **do**
->    - **if** $\tau \in \{$ `SAME_ORIGIN`, `DERIVED_FROM`, `OVERLAPS` $\}$ **then** `Union`$(u, v)$
+>    - **if** $\tau \in$ `{SAME_ORIGIN, DERIVED_FROM, OVERLAPS}` **then** `Union`$(u, v)$
 > 5. $g \leftarrow \{e \mapsto \text{Find}(e) : e \in A\}$
-> 6. $\Gamma \leftarrow \{(u, v) : (u, v,$ `CONTRADICTS` $) \in E\}$
+> 6. $\Gamma \leftarrow$ `FilterEdges(`$E,$ `CONTRADICTS)`
 > 7. **return** $(G(V, E), g, \Gamma)$
 
 *Walkthrough & Complexity:* Pairwise relationship extraction runs in $O(|A|^2)$ over the compact admitted pool, while union-find clustering runs in $O(|E| \cdot \alpha(|A|))$ near-linear time. Grouping `SAME_ORIGIN`, `DERIVED_FROM`, and `OVERLAPS` ensures mirrored or syndicated copies share one corroboration ID $g(e)$ during selection.
