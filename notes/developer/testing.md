@@ -6,7 +6,7 @@ RAGnarok uses **pytest** (`pytest >=8.2.0`, `pytest-asyncio` in `strict` mode, a
 
 ## 1. Test Suite Architecture (`tests/`)
 
-The complete suite comprises **487 collected test cases** across **79 test files** (`79` modules + `conftest.py` + `tests/data/golden_dataset.json`):
+The repository inventory comprises **487 collected test cases** across **79 test files** (`79` modules + `conftest.py` + `tests/data/golden_dataset.json`). Note that `487` is a collected inventory count—not an executed CI pass count (`P4.6` archived offline CI passed `406` tests excluding evals, alongside `5` focused E2E tests and `97` cross-phase regression tests, while live semantic evaluations such as `P6.2` are executed separately):
 
 | Directory | Files | Test Cases | Scope & Responsibility |
 |---|---:|---:|---|

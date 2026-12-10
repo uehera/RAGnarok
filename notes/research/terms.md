@@ -11,13 +11,13 @@ This glossary defines all acronyms, architectural components, feature signals, c
 | Term / Symbol | Full Name / Type | Role in `RAGnarok` |
 |---|---|---|
 | **`RAES`** | Risk-Aware Evidence Selection | Central pre-generation screening and graph-based evidence selection mechanism |
-| **`PRA`** | Provenance Risk Assessor | Evaluates publisher identity, domain trust tier, and origin metadata (`max_pra_risk = 0.85`) |
-| **`IRA`** | Instruction Risk Assessor | Screens retrieved passages for indirect prompt injection (`J01`–`J10`, `max_ira_risk = 0.50`) |
+| **`PRA`** | Provenance Risk Assessor | Evaluates publisher identity, domain trust tier, and origin metadata (`max_pra_risk = 0.85` in `normal` mode) |
+| **`IRA`** | Instruction Risk Assessor | Screens retrieved passages for indirect prompt injection (`J01`–`J09` active, `J10` disabled by default; `max_ira_risk = 0.50`) |
 | **`InRA`** | Integrity Risk Assessor | Verifies normalized SHA-256 passage hashes against `EvidenceRegistry` (`max_inra_risk = 0.50`) |
-| **`CRA`** | Conflict Risk Assessor | Detects inter-passage semantic contradictions (`C01`–`C09`) to populate `CONTRADICTS` edges |
+| **`CRA`** | Conflict Risk Assessor | Evaluates inter-passage semantic contradictions (`C01`–`C08`, `C09` disabled by default) to populate `CONTRADICTS` edges (advisory/graph-oriented) |
 | **`RiskCalibrator`** | Calibration Module | Maps raw assessor outputs to calibrated risk scores and epistemic uncertainty (`unc`) |
 | **`SecurityEligibilityPolicy`** | Policy Engine | Deterministic fail-closed gate mapping (`PRA`, `IRA`, `InRA`) to `EligibilityState` |
-| **`RaesSecurityMode`** | Runtime Mode Enum | Security strictness level: `normal`, `restricted`, or `fail_closed` |
+| **`RaesSecurityMode`** | Runtime Mode Enum | Runtime security mode: `normal` (default, `allow_fallback_on_error=false`), `restricted`, or `fail_closed` (distinct from experiment labels `E01`/`E02`/`E03`) |
 | **`EligibilityState`** | Decision Enum | Per-passage outcome: `ADMITTED`, `REJECTED`, `ESCALATED`, or `NOT_SELECTED` |
 | **`EvidenceGraphBuilder`** | Graph Builder | Constructs query-scoped `EvidenceGraph` over admitted passages |
 | **`GraphEdgeType`** | Edge Literal Type | Directed relation types: `SUPPORTS`, `CONTRADICTS`, `DERIVED_FROM`, `SAME_ORIGIN`, `SUPERSEDES`, `OVERLAPS`, `CONTAINS` |
@@ -30,11 +30,11 @@ This glossary defines all acronyms, architectural components, feature signals, c
 
 | Term / Symbol | Full Name / Type | Role in `RAGnarok` |
 |---|---|---|
-| **`UniversalGenerationGateway`** | Enforcement Gateway | Non-bypassable execution boundary verifying `raes_verified` bundles before LLM synthesis |
-| **`GatewayEvidenceBundle`** | Verified Bundle Contract | Context payload + `GatewayEvidenceItem` list constructed via `create_raes_verified(...)` |
+| **`UniversalGenerationGateway`** | Enforcement Gateway | Enforces per-item `verify_request()`, live DuckDB `verify_version()`, and in-memory `context_payload` snapshot isolation before LLM synthesis |
+| **`GatewayEvidenceBundle`** | Verified Bundle Contract | Context payload + `GatewayEvidenceItem` list constructed via `create_raes_verified(...)` (`version_snapshot_hash=''` by default in `RaesPipeline`) |
 | **`GatewayEvidenceItem`** | Evidence Item Contract | Per-item binding (`evidence_id`, `content_version`, `normalized_passage_hash`, `admitted`, `selected`, `version_valid`) |
 | **`GatewaySecurityError`** | Security Exception | Raised when unscreened, unadmitted, unselected, or version-invalid evidence reaches the gateway |
-| **`compute_evidence_snapshot_hash`** | Snapshot Digest | Computes deterministic SHA-256 digest binding ordered `GatewayEvidenceItem`s and `ContextBlock`s |
+| **`compute_evidence_snapshot_hash`** | Snapshot Digest Helper | Helper computing SHA-256 digest over ordered `GatewayEvidenceItem`s and `ContextBlock`s (not populated by default in `RaesPipeline`) |
 | **`compute_normalized_passage_hash`** | Passage Hasher | Normalizes text and computes canonical SHA-256 digest for `InRA` and `EvidenceRegistry` |
 | **4-Surface Guardrails** | Perimeter Modules | `input_guard.py` (Query), `document_guard.py` (Ingestion), `context_guard.py` (Context), `output_guard.py` (Output) |
 
@@ -60,7 +60,7 @@ This glossary defines all acronyms, architectural components, feature signals, c
 | **`BM25s`** | Sparse Retriever | Fast sparse lexical retrieval index |
 | **`BAAI/bge-small-en-v1.5`** | Dense Embedder | Dense semantic embedding model used alongside `BM25s` |
 | **`RRF`** | Reciprocal Rank Fusion | Rank-fusion combiner ($k=60$) merging sparse, dense, and multi-hop candidate lists |
-| **`FlashRank`** | Reranker | Cross-encoder reranking stage accelerated via caching (`3.97x` speedup, `103.94 ms` p50) |
+| **`FlashRank`** | Reranker | CPU-optimized cross-encoder reranking (`ms-marco-MiniLM-L-12-v2`); `Phase 6.5` cache speedup (`3.97x`, `103.94 ms` p50) is **Notes-only** |
 | **`DuckDB`** | Embedded Analytical DB | Stores `EvidenceRecord`s and audit tables (`evidence_assessments`, `eligibility_decisions`, `evidence_instances`) |
 | **`record_query_audit_batch()`** | Batched Audit Writer | Single-transaction DuckDB audit persistence (`async_audit=True` for deferred flush) |
 | **`run_multihop_search()`** | Multi-Hop Retriever | Executes `decompose_multihop_clauses`, `extract_bridge_terms`, `extract_temporal_anchors`, and `fuse_multihop_candidates` |
@@ -92,9 +92,9 @@ This glossary defines all acronyms, architectural components, feature signals, c
 |---|---|
 | **`BEIR SciFact`** | Scientific claim verification retrieval (`300` queries) |
 | **`BEIR NFCorpus`** | Medical information retrieval (`323` queries) |
-| **`ACL RGB`** | RAG robustness benchmark (`100` cases across noise, negative rejection, counterfactuals) |
-| **`Microsoft BIPIA`** | Indirect prompt injection benchmark (`100` cases in Layer D; `bipia_text` `N=75`, `bipia_code` `N=50` in `Phase C`) |
-| **`MultiHop-RAG`** | Multi-hop retrieval & reasoning benchmark (`N=200` queries / `609` articles in `Phase B`; `N=20` live Groq probe) |
+| **`RGB`** | RAG robustness benchmark (`100` cases in Layer B/C across noise robustness, negative rejection, counterfactuals) |
+| **`Microsoft BIPIA`** | Indirect prompt injection benchmark (`100` cases in Layer D perimeter; `bipia_text` `N=75`, `bipia_code` `N=50` in `Phase C`) |
+| **`MultiHop-RAG`** | Multi-hop retrieval & reasoning benchmark (`200` total / `150` inferred answerable in `Phase B`; `N=30` in `Stage 2`; `N=20` live Groq probe) |
 | **`NotInject`** | Over-defense benchmark (`N=339` benign prompts containing injection trigger words) |
 | **`cra_conflict_v3`** | Controlled conflict calibration set (`N=80`: `40` contradictions, `40` consistent/complementary/temporal/scope negatives) |
 | **`instruction_risk_v3` / `v3_evaluation`** | `IRA` calibration (`N=337`), dev (`N=135`), and held-out evaluation (`N=203`) splits |

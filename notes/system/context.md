@@ -84,5 +84,5 @@ When `raes.enabled = true` (default), `RaesPipeline` evaluates every expanded pa
 | `assembled_context_text` | `UniversalGenerationGateway` / LLM | Grounded context prompt containing `[Source N]` blocks. |
 | `context_blocks` | Web UI Evidence Drawer / CLI `/sources` | Metadata (`source_index`, `filename`, `heading_path`, `token_count`, `parent_chunk_id`, `content`). |
 | `provenance_map` | `resolve_citations()` | Maps `"[Source N]"` to canonical `document_id`, `parent_chunk_id`, `filename`, and `heading_path`. |
-| `gateway_bundle` | `UniversalGenerationGateway` | Carries per-item `admitted`/`selected`/`content_version` flags and deterministic `version_snapshot_hash`. |
+| `gateway_bundle` | `UniversalGenerationGateway` | Carries per-item `admitted`/`selected`/`content_version` flags and in-memory `context_payload` snapshot (`version_snapshot_hash=''` by default in `RaesPipeline`). |
 | `raes_telemetry` | API / CLI / Metrics | Exposes RAES mode, gate states (`j10_enabled`, `c09_enabled`), and `snapshot_hash_prefix`. |

@@ -28,7 +28,7 @@ flowchart TD
 
 ## 2. Stage 1: Validation, Deduplication & Staging (`StagingService`)
 
-External files enter through `StagingService` (`src/ragnarok/ingestion/staging.py`), which enforces three guarantees before parsing begins:
+External files enter through `StagingService` (`src/ragnarok/ingestion/staging.py`), which enforces three checks before parsing begins:
 
 1. **Format & File Validation (`validate_staging_file`):** Verifies the target exists, is a regular file, is non-empty, and matches configured `supported_formats` (`[".pdf", ".md", ".txt"]` in `config.toml`).
 2. **Streaming Cryptographic Hashing (`compute_sha256`):** Reads the file in `65,536`-byte chunks to compute a deterministic SHA-256 fingerprint without loading large files completely into memory.

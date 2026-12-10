@@ -35,7 +35,7 @@ All synchronous (`execute`, `execute_async`) and streaming (`execute_stream`) sy
 
 | Mode | Evidence Requirement | Enforcement Guarantees |
 |---|---|---|
-| **`grounded_rag`** | Requires a RAES-verified `GatewayEvidenceBundle` (`allow_unverified_context = false` by default). | Verifies every selected item has `admitted == True`, `selected == True`, `version_valid == True`, matches live DuckDB `EvidenceRegistry` passage hashes (`verify_records_batch()`), and matches the deterministic `compute_evidence_snapshot_hash`. |
+| **`grounded_rag`** | Requires a RAES-verified `GatewayEvidenceBundle` (`allow_unverified_context = false` by default). | Verifies every selected item has `admitted == True`, `selected == True`, `version_valid == True`, checks live DuckDB `EvidenceRegistry` passage hashes (`verify_version()`), and isolates generation via in-memory `context_payload` (`version_snapshot_hash=''` by default in `RaesPipeline`). |
 | **`direct_parametric`** | Rejects any attached `evidence_bundle` (`GatewaySecurityViolation`). | Used only when `SelfRagGate` classifies a query as `DIRECT_GENERATE` (no corpus evidence); still enforces Layer 1 `OutputGuard` secret/PII redaction. |
 
 If an underlying passage in DuckDB is altered between retrieval and generation, `verify_request()` detects the hash/version mismatch and raises `GatewaySecurityViolation` immediately.

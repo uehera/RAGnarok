@@ -72,7 +72,7 @@ The **Metrics** tab reads live payloads from `GET /api/benchmarks` and presents 
 
 1. **Retrieval & Multi-Hop:** Recall@K convergence (`K=1..20`), cross-domain IR (`SciFact` & `NFCorpus`), and MultiHop-RAG (`609` articles) coverage.
 2. **Security & RAES:** BIPIA database contamination defense (`0%` DCR), `InputGuard` / `OutputGuard` enforcement, and Stage 3 classifier gate status (`j10.enabled=False`, `c09.enabled=False`).
-3. **Performance & Latency:** Phase 6.5 CPU speedups (`4.19x` DuckDB, `3.97x` FlashRank) and latency percentile curves.
+3. **Performance & Latency:** Historical Phase 6.5 CPU speedups (`4.19x` DuckDB, `3.97x` FlashRank — **Notes-only**, raw timing artifact unlocated) and latency percentile curves.
 4. **Verification Matrix:** Master scorecard across all 5 evaluation layers.
 
 ---

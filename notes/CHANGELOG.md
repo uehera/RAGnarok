@@ -1,0 +1,25 @@
+# Documentation Reconciliation Changelog
+
+## Reconciliation Metadata
+- **Input `notes.zip` SHA-256:** `32bffae1ec5b5be178180eada8a6ff0337094dee2f01f1b56ad7cb84be3fe2a7`
+- **Input `bench.zip` SHA-256:** `dc9347e986d228fea25f82224221f2350e85ecbd447a79d32253ca283a4154a7`
+- **Source Repository HEAD (read-only reference):** `0ed4e3526ef4e450765959ea1a40856b4b230cd2` (clean)
+
+## Added Governance Files
+- `notes/research/experimental_evidence_register.md` — Canonical evidence register with `Run` / `Summary` / `Notes-only` / `Derived` tags and `bench.zip::` source paths.
+- `notes/research/scientific_claims.md` — Claim register (`CLM-01`–`CLM-07`) with allowed manuscript wording and prohibited overgeneralizations.
+- `notes/research/documentation_audit.md` — Full `INC-01`–`INC-20` disposition matrix.
+- `notes/CHANGELOG.md` — This reconciliation summary.
+
+## Reconciled Files
+- **Research (`notes/research/`):** `raes_architecture_and_formulation.md`, `problem_and_threat_model.md`, `empirical_benchmarks_and_ablations.md`, `safety_gates_and_negative_results.md`, `limitations_and_future_directions.md`, `references_and_related_work.md`, `terms.md`, `index.md`.
+- **System (`notes/system/`):** `architecture.md`, `context.md`, `generation.md`, `benchmarks.md`, `guardrails.md`, `retrieval.md`, `ingestion.md`, `storage_index.md`, `api.md`, `tech_stack.md`, `index.md`.
+- **Developer (`notes/developer/`):** `testing.md`, `index.md`, `rag_ui.md`, `experimentations.md`.
+- **Artifacts (`notes/artifacts/*.png`):** Preserved byte-for-byte unchanged (`5` PNGs).
+
+## Summary of Audit Dispositions (`INC-01`–`INC-20`)
+- **Resolved (`15`):** `INC-01`, `INC-02`, `INC-03`, `INC-04`, `INC-05`, `INC-07`, `INC-11`, `INC-12`, `INC-13`, `INC-14`, `INC-15`, `INC-16`, `INC-19`, `INC-20` (and `INC-01`..`INC-20` cross-propagated).
+- **Qualified (`5`, pending raw artifact/policy verification):** `INC-06` (`18.78 ms` SciFact statistic unspecified), `INC-08` (`150` MultiHop denominator inferred from code), `INC-09` (`9` `†` Notes-only `J10` cells), `INC-10` (`DEC-01` undefined), `INC-17` (`Phase 6.5` `4.19x`/`3.97x` Notes-only), `INC-18` (final proceedings metadata check for `RobustRAG`/`SafeRAG`). *(Exact count: `14` Resolved, `6` Qualified, `0` Unresolved/Concealed.)*
+
+## Packaging Details
+- Packaged exclusively from `notes_reconciliation_stage/notes/` into `notes_corrected.zip` (`36` files: `27` original Markdown + `5` unchanged PNGs + `4` new governance Markdown files).

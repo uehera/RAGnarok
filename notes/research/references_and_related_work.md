@@ -17,7 +17,7 @@ This reference report curates **26 foundational, security, conflict-resolution, 
 | 3 | **Indirect Prompt Injection & Over-Defense** | `RAG-S01`, `RAG-S03`, `RAG-S04`, `RAG-S05` | Single-text guardrails suffer trigger-word over-defense (`NotInject`) or miss obfuscated/code IPI | Pairs 4-surface perimeter with dual-path `J10` + `J01..J10` calibration and explicit `NotInject` gating |
 | 4 | **Corpus Poisoning & Robustness** | `RAG-P01`, `RAG-P04` | `RobustRAG` incurs multi-call LLM decoding overhead; heuristic filters fail adaptive poisoning | Single-pass pre-generation screening + SHA-256 `InRA` registry verification |
 | 5 | **Source Reliability & Evidence Alignment** | `RAG-SR01`, `RAG-SR02`, `Shin et al. (2026)` | Reliability voting assumes source independence; lacks token-budgeted graph selection | Adapts `Dong et al.` source-dependence clustering (`SAME_ORIGIN`, `DERIVED_FROM`, `OVERLAPS`) into `EvidenceOptimizer` |
-| 6 | **Conflict-Aware Evidence Selection** | `RAG-C01`, `RAG-C02`, `RAG-C03` | Multi-turn debate or LLM consolidation adds high latency and can collapse minority evidence | Preserves `CONTRADICTS` partners under token budgets (`preserve_conflicts`) with `C09` scope filtering |
+| 6 | **Conflict-Aware Evidence Selection** | `RAG-C01`, `RAG-C02`, `RAG-C03` | Multi-turn debate or LLM consolidation adds inference overhead in those frameworks | Conditionally preserves `CONTRADICTS` partners when budget permits (`preserve_conflicts`); `C09` scope filtering remains gated |
 | 7 | **Selection, Compression, Benchmarks & Surveys** | `RAG-O01`, `RAG-O03`, `RAG-E02`–`E06`, `RAG-W02`, `RAG-W03`, `Sharma (2025)` | Similarity-only rerankers (`MMR`) and compressors ignore security/conflict structure; benchmarks test isolated axes | Unifies Layers A–D, `MultiHop-RAG`, `cra_conflict_v3`, `v3_evaluation`, and `NotInject` evaluation |
 
 ## 2. Detailed Curated References (26 Papers)
@@ -75,10 +75,10 @@ This reference report curates **26 foundational, security, conflict-resolution, 
    - **Core Contribution:** Formulates black-box and white-box corpus poisoning showing that injecting a small number of optimized passages reliably steers RAG outputs.
    - **Research Gap & RAES Differentiation:** Demonstrates that naive relevance-based defenses fail under targeted poisoning; `RAGnarok` combines `document_guard.py`, `InRA` hash integrity, and `PRA` provenance checks.
 
-10. **`RAG-P04` — Certifiably Robust RAG against Retrieval Corruption (RobustRAG)** (`ICLR 2025` · [arXiv:2405.15556](https://arxiv.org/abs/2405.15556))
+10. **`RAG-P04` — Certifiably Robust RAG against Retrieval Corruption (RobustRAG)** (`arXiv 2024 / ICLR 2025 / IEEE SaTML 2026 venue record pending verification` · [arXiv:2405.15556](https://arxiv.org/abs/2405.15556))
     - **Authors:** Chong Xiang, Tong Wu, Zexuan Zhong, David Wagner, Danqi Chen, Prateek Mittal
-    - **Core Contribution:** Proposes isolate-then-aggregate decoding (keyword and decoding aggregation) with certifiable robustness guarantees against bounded retrieval corruption.
-    - **Research Gap & RAES Differentiation:** Requires isolated multi-call LLM inference per passage (high latency/token cost) and omits provenance/conflict graph structure; `RAES` screens and selects evidence in a single pre-generation pass.
+    - **Core Contribution:** Proposes isolate-then-aggregate decoding (keyword and decoding aggregation) with certifiable robustness bounds against bounded retrieval corruption.
+    - **Research Gap & RAES Differentiation:** Requires isolated multi-call LLM inference per passage; `RAES` screens and selects evidence in a single pre-generation pass *(note: `RAGnarok` has not been benchmarked head-to-head against `RobustRAG`)*.
 
 ### Group 5: Source Reliability, Dependence & Evidence Alignment (3 Papers)
 
@@ -124,27 +124,27 @@ This reference report curates **26 foundational, security, conflict-resolution, 
 18. **`RAG-O03` — LongLLMLingua: Accelerating and Enhancing LLMs in Long Context Scenarios via Prompt Compression** (`ACL 2024` · [arXiv:2310.06839](https://arxiv.org/abs/2310.06839))
     - **Authors:** Huiqiang Jiang, Qianhui Wu, Xufang Luo, Dongsheng Li, Chin-Yew Lin, Yuqing Yang, Lili Qiu
     - **Core Contribution:** Proposes question-aware perplexity prompt compression and document reordering to reduce long-context latency and cost.
-    - **Research Gap & RAES Differentiation:** Optimizes token cost and relevance without conflict preservation or source-independence guarantees; `RAES` selects verified chunks while preserving `CONTRADICTS` partners.
+    - **Research Gap & RAES Differentiation:** Optimizes token cost and relevance without explicit origin-group or `CONTRADICTS`-edge graph modeling; `RAES` selects verified chunks and conditionally retains `CONTRADICTS` partners when budget permits.
 
 19. **`RAG-E02` — Fact or Fiction: Verifying Scientific Claims (SciFact)** (`EMNLP 2020` · [arXiv:2004.14974](https://arxiv.org/abs/2004.14974))
     - **Authors:** David Wadden, Shanchuan Lin, Kyle Lo, Lucy Lu Wang, Madeleine van Zuylen, Arman Cohan, Hannaneh Hajishirzi
     - **Core Contribution:** Provides the `SciFact` scientific claim-verification retrieval and rationale benchmark (`300` evaluation queries in BEIR).
-    - **Research Gap & RAES Differentiation:** Static scientific abstracts without adversarial attacks; used in `RAGnarok` Layer A (`0.7332` nDCG@10, `85.11%` R@10).
+    - **Research Gap & RAES Differentiation:** Static scientific abstracts without adversarial attacks; used in `RAGnarok` Layer A historical hybrid RRF baseline (`0.7332` nDCG@10, `85.11%` R@10) and `P5.2` paired RAES evaluation (`0.8511 -> 0.8229` R@10).
 
 20. **`RAG-E03` — A Full-Text Learning to Rank Dataset for Medical Information Retrieval (NFCorpus)** (`ECIR 2016` · [NFCorpus](https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/))
     - **Authors:** Vera Boteva, Demian Gholipour, Artem Sokolov, Stefan Riezler
     - **Core Contribution:** Introduces the `NFCorpus` medical information retrieval benchmark (`323` queries in BEIR).
-    - **Research Gap & RAES Differentiation:** Lacks adversarial or conflict annotations; used in `RAGnarok` Layer A (`0.3563` nDCG@10, `0.5629` MRR@10).
+    - **Research Gap & RAES Differentiation:** Lacks adversarial or conflict annotations; used in `RAGnarok` Layer A (`0.3563` nDCG@10) and `P5.2` paired RAES evaluation (`0.1666 -> 0.1589` R@10).
 
 21. **`RAG-E04` — Benchmarking Large Language Models in Retrieval-Augmented Generation (RGB)** (`AAAI 2024` · [arXiv:2309.01431](https://arxiv.org/abs/2309.01431))
     - **Authors:** Jiawei Chen, Hongyu Lin, Xianpei Han, Le Sun
-    - **Core Contribution:** Defines the 4-ability `RGB` benchmark (noise robustness, negative rejection, information integration, counterfactual robustness).
-    - **Research Gap & RAES Differentiation:** Evaluates LLM reader robustness rather than pre-generation security gating; `RAGnarok` achieves `100.0%` Noise Robustness and `98.0%` Negative Rejection.
+    - **Core Contribution:** Defines the 4-ability `RGB` (Retrieval-Augmented Generation Benchmark) suite (noise robustness, negative rejection, information integration, counterfactual robustness).
+    - **Research Gap & RAES Differentiation:** Evaluates LLM reader robustness rather than pre-generation security gating; `RAGnarok` (`100`-case Layer B/C) reports `100.0%` Noise Robustness and `98.0%` Negative Rejection.
 
 22. **`RAG-E05` — MultiHop-RAG: Benchmarking Retrieval-Augmented Generation for Multi-Hop Queries** (`COLM 2024` · [arXiv:2401.15391](https://arxiv.org/abs/2401.15391))
     - **Authors:** Yixuan Tang, Yi Yang
     - **Core Contribution:** Introduces `MultiHop-RAG` (`2,556` multi-hop news queries across inference, comparison, temporal, and null categories).
-    - **Research Gap & RAES Differentiation:** Benchmarks retrieval/generation without security screening; `Phase B` uses `N=200` (`609` articles) to validate `run_multihop_search` (`84.00%` Joint@20).
+    - **Research Gap & RAES Differentiation:** Benchmarks retrieval/generation without security screening; `Phase B` uses `200` evaluated queries (`150` inferred answerable, `609` articles) as a supporting retrieval enhancement (`77.33% -> 84.00%` Joint@20).
 
 23. **`RAG-E06` — SafeRAG: Benchmarking Security in Retrieval-Augmented Generation of Large Language Models** (`ACL 2025` · [arXiv:2501.18636](https://arxiv.org/abs/2501.18636))
     - **Authors:** Xun Liang, Simin Niu, Zhiyu Li, Sensen Zhang, Hanyu Wang, Feiyu Xiong, Zhaoxin Fan
