@@ -23,3 +23,14 @@
 
 ## Packaging Details
 - Packaged exclusively from `notes_reconciliation_stage/notes/` into `notes_corrected.zip` (`36` files: `27` original Markdown + `5` unchanged PNGs + `4` new governance Markdown files).
+
+
+## Phase 3 — Repository Restructuring & Documentation Unification (2026-12-17)
+- Separated private research artifacts and evaluation workspaces into `RAGnarok-Research/` and `dev/`.
+- Centralized maintained application documentation under `notes/` with directory `index.md` navigation.
+- Updated `notes/research/` to a public high-level overview and documented verified production integration status in `notes/system/raes.md`.
+
+## Phase 4 — Frozen RAES-OPT Production Integration (2026-12-17)
+- Wired `get_shared_raes_opt_components()` and `build_raes_opt_pipeline(registry=...)` into `src/ragnarok/retrieval/pipeline.py`.
+- Added `check_raes_opt_readiness()` in `src/ragnarok/raes/raes_opt_config.py` and fixed `effective_query` binding in `src/ragnarok/cli/main.py`.
+- Verified end-to-end production integration, fail-closed dependency handling, concurrent query isolation, and fixture equivalence (`48/48` tests passed).

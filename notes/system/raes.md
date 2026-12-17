@@ -1,0 +1,8 @@
+# Security & Evidence Verification (RAES-OPT / Gateway)
+
+## Production Integration Architecture (Phase 4)
+- **Context Pipeline (`src/ragnarok/retrieval/pipeline.py`):** Document-grounded retrieval (`retrieve_and_assemble_context`) invokes `get_shared_raes_opt_components()` and `build_raes_opt_pipeline(registry=registry, components=comp)` (`src/ragnarok/raes/raes_opt_config.py`), executing PRA (including P09), IRA (`PIGuard`), InRA, CRA (`DeBERTa NLI` + entity-relation compatibility), calibrated risk, security eligibility, claim-aware evidence graph, `symmetric_pair_v2` optimization, and query-bound `EvidenceRegistry` authorization.
+- **Dependency Lifecycle:** Shared immutable inference components (`PIGuard`, `DeBERTa NLI`, calibrator) are loaded once per process under a thread-safe lock (`get_shared_raes_opt_components()`), while `EvidenceRegistry` decisions remain strictly query-scoped (`query_id`).
+- **Fail-Closed Policy:** When `raes.enabled = true` and `allow_fallback_on_error = false` (default in `config.toml`), assessor/registry failures raise `RaesFallbackBlockedError` / `RaesUnavailableError` without falling back to unscreened retrieval.
+- **Gateway & Output Guard (`src/ragnarok/gateway/service.py`):** API sync/stream routes (`src/ragnarok/api/routes.py`) and CLI commands (`src/ragnarok/cli/main.py`, `src/ragnarok/cli/repl.py`) resolve the active `EvidenceRegistry` via `resolve_gateway_bundle_and_registry()` and enforce buffered `OutputGuard` verification before releasing responses.
+- **Readiness:** `check_raes_opt_readiness()` reports local model and calibration availability without triggering network downloads.
