@@ -91,6 +91,7 @@ class AssembledContextPayload(BaseModel):
 
     model_config = ConfigDict(frozen=False)
 
+    query: str = Field(default="", description="Optional bound query text for gateway verification")
     total_tokens: int = Field(ge=0, description="Total tokens in assembled context text")
     max_tokens_budget: int = Field(ge=1, description="Configured token budget limit")
     selected_parent_count: int = Field(

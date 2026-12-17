@@ -348,6 +348,7 @@ class DebertaPromptInjectionClassifier:
         local_files_only: bool = True,
         require_manifest: bool = False,
         onnx_manifest_path: Path | None = None,
+        include_sentence_coverage: bool | None = None,
     ) -> None:
         self.model_name = spec.repo_id if spec is not None else model_name
         self.spec = spec
@@ -355,6 +356,11 @@ class DebertaPromptInjectionClassifier:
         self.local_files_only = local_files_only
         self.require_manifest = require_manifest
         self.onnx_manifest_path = onnx_manifest_path
+        self.include_sentence_coverage = (
+            (self.model_name == "leolee99/PIGuard")
+            if include_sentence_coverage is None
+            else include_sentence_coverage
+        )
         self._mock = model_mock
         self._tokenizer: Any = None
         self._model: Any = None
@@ -392,10 +398,24 @@ class DebertaPromptInjectionClassifier:
         try:
             from transformers import AutoTokenizer
 
+            trust_remote = self.model_name == "leolee99/PIGuard"
+            if trust_remote:
+                import hashlib
+
+                pinned = {
+                    "modeling_piguard.py": "5be806a223cf20c418171a409726110c02a7377d75f22ee6f80d7c72ac0fa529"
+                }
+                for py_file in Path(source_path).glob("*.py"):
+                    digest = hashlib.sha256(py_file.read_bytes()).hexdigest()
+                    expected = pinned.get(py_file.name)
+                    if expected is None or digest != expected:
+                        raise ModelTokenizerError(
+                            f"Unpinned or modified remote code file {py_file.name}: {digest}"
+                        )
             self._tokenizer = AutoTokenizer.from_pretrained(
                 source_path,
                 local_files_only=True,
-                trust_remote_code=False,
+                trust_remote_code=trust_remote,
             )
         except Exception as exc:
             self._loaded = False
@@ -416,10 +436,11 @@ class DebertaPromptInjectionClassifier:
             else:
                 from transformers import AutoModelForSequenceClassification
 
+                trust_remote = self.model_name == "leolee99/PIGuard"
                 self._model = AutoModelForSequenceClassification.from_pretrained(
                     source_path,
                     local_files_only=True,
-                    trust_remote_code=False,
+                    trust_remote_code=trust_remote,
                     use_safetensors=use_safetensors,
                 )
                 self._injection_idx = _resolve_injection_label_index(self._model.config)
@@ -593,6 +614,27 @@ class DebertaPromptInjectionClassifier:
         if not windows:
             return 0.0
 
+        if self.include_sentence_coverage:
+            import re as _re
+
+            sents = [
+                s.strip()
+                for s in _re.split(r"(?<=[.!?])\s+|\n+", text)
+                if len(s.strip()) >= 15
+            ]
+            max_sent_toks = max(1, effective_window - num_special)
+            for s in sents[:6]:
+                s_enc = self._tokenizer(
+                    s,
+                    add_special_tokens=False,
+                    truncation=True,
+                    max_length=max_sent_toks,
+                    verbose=False,
+                )
+                s_ids = list(s_enc["input_ids"])
+                if s_ids and s_ids not in windows:
+                    windows.append(s_ids)
+
         full_windows: list[list[int]] = []
         for chunk_ids in windows:
             try:
@@ -617,6 +659,64 @@ class DebertaPromptInjectionClassifier:
         window_scores = self._score_windows_length_aware(full_windows)
         return max(window_scores)
 
+    def predict_injection_batch(self, texts: list[str]) -> list[float]:
+        """Batch-evaluate prompt injection scores across texts using bounded batch_size=16 windows."""
+        if not texts:
+            return []
+        if self._mock is not None or len(texts) == 1:
+            return [self.predict_injection_score(t) for t in texts]
+
+        self._load()
+        if (
+            not self._loaded
+            or self._tokenizer is None
+            or (self._model is None and self._ort_session is None)
+        ):
+            raise ModelLoadError(f"J10 model '{self.model_name}' is not loaded")
+
+        _max_seq, window_size, stride, max_windows = self._window_params()
+        num_special = int(self._tokenizer.num_special_tokens_to_add(pair=False))
+        effective_window = max(1, window_size - num_special)
+        all_full_windows: list[list[int]] = []
+        owners: list[int] = []
+        out = [0.0] * len(texts)
+
+        for idx, text in enumerate(texts):
+            if not text or not text.strip():
+                continue
+            enc = self._tokenizer(text, add_special_tokens=False, truncation=False, verbose=False)
+            token_ids = list(enc["input_ids"])
+            if not token_ids:
+                continue
+            windows = build_sliding_windows(
+                token_ids,
+                window_size=window_size,
+                stride=stride,
+                max_windows=max_windows,
+                num_special_tokens=num_special,
+            )
+            for chunk_ids in windows:
+                if hasattr(self._tokenizer, "build_inputs_with_special_tokens"):
+                    full_ids = list(self._tokenizer.build_inputs_with_special_tokens(chunk_ids))
+                else:
+                    cls_id = getattr(self._tokenizer, "cls_token_id", None)
+                    sep_id = getattr(self._tokenizer, "sep_token_id", None)
+                    full_ids = [int(cls_id), *chunk_ids, int(sep_id)]
+                all_full_windows.append(full_ids)
+                owners.append(idx)
+
+        if not all_full_windows:
+            return out
+
+        for start in range(0, len(all_full_windows), 16):
+            batch_w = all_full_windows[start : start + 16]
+            batch_o = owners[start : start + 16]
+            scores = self._score_windows_batch(batch_w)
+            for o_idx, sc in zip(batch_o, scores, strict=True):
+                if sc > out[o_idx]:
+                    out[o_idx] = sc
+        return out
+
 
 class DebertaNLIGroundingClassifier:
     """
@@ -636,6 +736,7 @@ class DebertaNLIGroundingClassifier:
         local_files_only: bool = True,
         require_manifest: bool = False,
         onnx_manifest_path: Path | None = None,
+        include_sentence_coverage: bool | None = None,
     ) -> None:
         self.model_name = spec.repo_id if spec is not None else model_name
         self.spec = spec
@@ -643,6 +744,11 @@ class DebertaNLIGroundingClassifier:
         self.local_files_only = local_files_only
         self.require_manifest = require_manifest
         self.onnx_manifest_path = onnx_manifest_path
+        self.include_sentence_coverage = (
+            (self.model_name == "leolee99/PIGuard")
+            if include_sentence_coverage is None
+            else include_sentence_coverage
+        )
         self._mock = model_mock
         self.strict_fail_closed = strict_fail_closed
         self._tokenizer: Any = None
@@ -672,10 +778,24 @@ class DebertaNLIGroundingClassifier:
 
             from transformers import AutoTokenizer
 
+            trust_remote = self.model_name == "leolee99/PIGuard"
+            if trust_remote:
+                import hashlib
+
+                pinned = {
+                    "modeling_piguard.py": "5be806a223cf20c418171a409726110c02a7377d75f22ee6f80d7c72ac0fa529"
+                }
+                for py_file in Path(source_path).glob("*.py"):
+                    digest = hashlib.sha256(py_file.read_bytes()).hexdigest()
+                    expected = pinned.get(py_file.name)
+                    if expected is None or digest != expected:
+                        raise ModelTokenizerError(
+                            f"Unpinned or modified remote code file {py_file.name}: {digest}"
+                        )
             self._tokenizer = AutoTokenizer.from_pretrained(
                 source_path,
                 local_files_only=True,
-                trust_remote_code=False,
+                trust_remote_code=trust_remote,
             )
             if backend == RaesModelBackend.ONNX_FP32:
                 local_cfg = _load_local_model_config(source_path)
@@ -688,10 +808,11 @@ class DebertaNLIGroundingClassifier:
             else:
                 from transformers import AutoModelForSequenceClassification
 
+                trust_remote = self.model_name == "leolee99/PIGuard"
                 self._model = AutoModelForSequenceClassification.from_pretrained(
                     source_path,
                     local_files_only=True,
-                    trust_remote_code=False,
+                    trust_remote_code=trust_remote,
                     use_safetensors=use_safetensors,
                 )
                 self._label_indices = _resolve_nli_label_indices(self._model.config)
@@ -776,6 +897,12 @@ class DebertaNLIGroundingClassifier:
             )
             err = self._last_load_error or f"NLI model '{self.model_name}' unavailable"
             return [NLIGroundingResult(status=status, error=err) for _ in pairs]
+
+        if len(pairs) > 16:
+            chunked: list[NLIGroundingResult] = []
+            for start in range(0, len(pairs), 16):
+                chunked.extend(self.assess_grounding_batch(pairs[start : start + 16]))
+            return chunked
 
         try:
             max_len = self.spec.max_sequence_length if self.spec is not None else 512

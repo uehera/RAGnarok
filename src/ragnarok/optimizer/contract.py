@@ -9,7 +9,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from ragnarok.graph.contract import GroupingPolicy
+
 SelectionMode = Literal["adaptive", "fixed_budget", "top_k_truncation"]
+ConflictSelectionPolicy = Literal["legacy_v1", "symmetric_pair_v2"]
 
 
 class OptimizerConfig(BaseModel):
@@ -23,6 +26,16 @@ class OptimizerConfig(BaseModel):
     enable_corroboration_bonus: bool = True
     enable_source_dependence_discounting: bool = True
     selection_mode: SelectionMode = "adaptive"
+    grouping_policy: GroupingPolicy = "legacy_v1"
+    gamma_redundancy: float = Field(default=0.0, ge=0.0)
+    conflict_selection_policy: ConflictSelectionPolicy = "legacy_v1"
+    eta_conflict_pair: float = Field(default=0.25, ge=0.0)
+    adaptive_diversity_alpha: float = Field(default=0.0, ge=0.0, le=1.0)
+    enable_novelty_relief: bool = False
+    novelty_rho: float = Field(default=0.5, ge=0.0, le=1.0)
+    min_conflict_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    risk_penalty_weight: float = Field(default=0.0, ge=0.0)
+    min_gain_threshold: float | None = None
 
 
 class OptimizedEvidenceSet(BaseModel):

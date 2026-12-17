@@ -95,7 +95,34 @@ def test_query_command_and_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         fallback_triggered=False,
     )
 
-    with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
+    from ragnarok.context.contract import AssembledContextPayload, ContextBlock
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
+    from ragnarok.evidence.registry import compute_normalized_passage_hash
+
+    _did, _pid = uuid4(), uuid4()
+    _txt = "Parent-child chunking improves retrieval."
+    _blk = ContextBlock(
+        source_index=1, document_id=_did, filename="doc.txt", parent_chunk_id=_pid,
+        parent_index=0, best_child_rank=1, content=_txt, token_count=6,
+    )
+    _payload = AssembledContextPayload(
+        context_blocks=[_blk], total_tokens=6, max_tokens_budget=4000,
+        selected_parent_count=1, omitted_parent_count=0, assembled_context_text=_txt,
+    )
+    _item = GatewayEvidenceItem(
+        evidence_id=_pid, document_id=_did, parent_chunk_id=_pid,
+        content_version=1, normalized_passage_hash=compute_normalized_passage_hash(_txt),
+        admitted=True, version_valid=True,
+    )
+    _bundle = GatewayEvidenceBundle.create_raes_verified(query_id=uuid4(), context_payload=_payload, items=[_item])
+    _payload.gateway_bundle = _bundle
+
+    with (
+        patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.retrieval.pipeline.retrieve_and_assemble_context", side_effect=lambda *a, **kw: (_payload, [], {"retrieval_ms": 1.0, "lexical_ms": 1.0, "dense_ms": 1.0, "fusion_ms": 1.0, "rerank_ms": 1.0, "context_ms": 1.0})),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.verify_version", return_value=True),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.get_decision_for_query", return_value=MagicMock(state="ADMITTED")),
+    ):
         mock_service = MagicMock()
         mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service.format_terminal_output.return_value = mock_resp.answer
@@ -288,7 +315,9 @@ def test_probe_embed() -> None:
     mock_vector = [0.05] * 384
     mock_model.embed.return_value = [mock_vector]
 
-    with patch("fastembed.TextEmbedding", return_value=mock_model):
+    with patch.dict("ragnarok.indexing.dense._EMBEDDER_CACHE", {}, clear=True), patch(
+        "fastembed.TextEmbedding", return_value=mock_model
+    ):
         res = runner.invoke(app, ["test", "embed", "RAGnarok vector probe text"])
         assert res.exit_code == 0
         assert "Embedding Service Probe" in res.output
@@ -577,7 +606,34 @@ def test_repl_session_query_execution(tmp_path: Path, monkeypatch: pytest.Monkey
         fallback_triggered=False,
     )
 
-    with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
+    from ragnarok.context.contract import AssembledContextPayload, ContextBlock
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
+    from ragnarok.evidence.registry import compute_normalized_passage_hash
+
+    _did, _pid = uuid4(), uuid4()
+    _txt = "Parent-child chunking improves retrieval."
+    _blk = ContextBlock(
+        source_index=1, document_id=_did, filename="doc.txt", parent_chunk_id=_pid,
+        parent_index=0, best_child_rank=1, content=_txt, token_count=6,
+    )
+    _payload = AssembledContextPayload(
+        context_blocks=[_blk], total_tokens=6, max_tokens_budget=4000,
+        selected_parent_count=1, omitted_parent_count=0, assembled_context_text=_txt,
+    )
+    _item = GatewayEvidenceItem(
+        evidence_id=_pid, document_id=_did, parent_chunk_id=_pid,
+        content_version=1, normalized_passage_hash=compute_normalized_passage_hash(_txt),
+        admitted=True, version_valid=True,
+    )
+    _bundle = GatewayEvidenceBundle.create_raes_verified(query_id=uuid4(), context_payload=_payload, items=[_item])
+    _payload.gateway_bundle = _bundle
+
+    with (
+        patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.retrieval.pipeline.retrieve_and_assemble_context", side_effect=lambda *a, **kw: (_payload, [], {"retrieval_ms": 1.0, "lexical_ms": 1.0, "dense_ms": 1.0, "fusion_ms": 1.0, "rerank_ms": 1.0, "context_ms": 1.0})),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.verify_version", return_value=True),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.get_decision_for_query", return_value=MagicMock(state="ADMITTED")),
+    ):
         mock_service = MagicMock()
         mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service_cls.return_value = mock_service
@@ -605,7 +661,34 @@ def test_repl_session_natural_query_pass_through(
         fallback_triggered=False,
     )
 
-    with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
+    from ragnarok.context.contract import AssembledContextPayload, ContextBlock
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
+    from ragnarok.evidence.registry import compute_normalized_passage_hash
+
+    _did, _pid = uuid4(), uuid4()
+    _txt = "Parent-child chunking improves retrieval."
+    _blk = ContextBlock(
+        source_index=1, document_id=_did, filename="doc.txt", parent_chunk_id=_pid,
+        parent_index=0, best_child_rank=1, content=_txt, token_count=6,
+    )
+    _payload = AssembledContextPayload(
+        context_blocks=[_blk], total_tokens=6, max_tokens_budget=4000,
+        selected_parent_count=1, omitted_parent_count=0, assembled_context_text=_txt,
+    )
+    _item = GatewayEvidenceItem(
+        evidence_id=_pid, document_id=_did, parent_chunk_id=_pid,
+        content_version=1, normalized_passage_hash=compute_normalized_passage_hash(_txt),
+        admitted=True, version_valid=True,
+    )
+    _bundle = GatewayEvidenceBundle.create_raes_verified(query_id=uuid4(), context_payload=_payload, items=[_item])
+    _payload.gateway_bundle = _bundle
+
+    with (
+        patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.retrieval.pipeline.retrieve_and_assemble_context", side_effect=lambda *a, **kw: (_payload, [], {"retrieval_ms": 1.0, "lexical_ms": 1.0, "dense_ms": 1.0, "fusion_ms": 1.0, "rerank_ms": 1.0, "context_ms": 1.0})),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.verify_version", return_value=True),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.get_decision_for_query", return_value=MagicMock(state="ADMITTED")),
+    ):
         mock_service = MagicMock()
         mock_service.generate = AsyncMock(return_value=mock_resp)
         mock_service_cls.return_value = mock_service
@@ -699,7 +782,34 @@ def test_repl_multi_turn_history_forwarding(
         fallback_triggered=False,
     )
 
-    with patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls:
+    from ragnarok.context.contract import AssembledContextPayload, ContextBlock
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
+    from ragnarok.evidence.registry import compute_normalized_passage_hash
+
+    _did2, _pid2 = uuid4(), uuid4()
+    _txt2 = "Agentic AI plans and acts autonomously."
+    _blk2 = ContextBlock(
+        source_index=1, document_id=_did2, filename="doc.txt", parent_chunk_id=_pid2,
+        parent_index=0, best_child_rank=1, content=_txt2, token_count=6,
+    )
+    _payload2 = AssembledContextPayload(
+        context_blocks=[_blk2], total_tokens=6, max_tokens_budget=4000,
+        selected_parent_count=1, omitted_parent_count=0, assembled_context_text=_txt2,
+    )
+    _item2 = GatewayEvidenceItem(
+        evidence_id=_pid2, document_id=_did2, parent_chunk_id=_pid2,
+        content_version=1, normalized_passage_hash=compute_normalized_passage_hash(_txt2),
+        admitted=True, version_valid=True,
+    )
+    _bundle2 = GatewayEvidenceBundle.create_raes_verified(query_id=uuid4(), context_payload=_payload2, items=[_item2])
+    _payload2.gateway_bundle = _bundle2
+
+    with (
+        patch("ragnarok.generation.service.GenerationService.from_config") as mock_service_cls,
+        patch("ragnarok.retrieval.pipeline.retrieve_and_assemble_context", side_effect=lambda *a, **kw: (_payload2, [], {"context_ms": 1.0})),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.verify_version", return_value=True),
+        patch("ragnarok.evidence.registry.EvidenceRegistry.get_decision_for_query", return_value=MagicMock(state="ADMITTED")),
+    ):
         mock_service = MagicMock()
         mock_service.generate = AsyncMock(side_effect=[mock_resp1, mock_resp2])
         mock_service_cls.return_value = mock_service

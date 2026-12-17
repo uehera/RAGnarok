@@ -150,7 +150,10 @@ def test_security_mode_propagates_from_app_config_to_policy() -> None:
         real_raes = RaesPipeline()
 
         def _capture_run(*args: Any, **kwargs: Any) -> Any:
-            captured_modes.append(real_raes.policy.config.security_mode)
+            passed_policy = mock_raes_cls.call_args.kwargs.get("policy")
+            captured_modes.append(
+                passed_policy.config.security_mode if passed_policy is not None else real_raes.policy.config.security_mode
+            )
             return real_raes.run(*args, **kwargs)
 
         real_raes_wrapper = MagicMock()

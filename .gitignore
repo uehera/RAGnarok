@@ -83,3 +83,7 @@ Thumbs.db
 dev/
 *.log
 logs/
+
+# Generated per-call immutable request artifact caches (can be 1,000+ JSON files; .jsonl results stay tracked)
+**/request_artifacts/
+**/qwen_primary_artifacts/

@@ -140,7 +140,9 @@ async def test_p6_3_generation_service_respects_fail_closed_on_guard_error(
 def test_p6_3_snapshot_determinism_and_tamper_detection(tmp_path: Path) -> None:
     """Aggregate snapshot hash is deterministic and detects missing, extra, reordered, version-changed, and tampered evidence."""
     cfg = AppConfig()
-    gateway = UniversalGenerationGateway.from_config(config=cfg)
+    mock_reg = MagicMock()
+    mock_reg.verify_version.return_value = True
+    gateway = UniversalGenerationGateway.from_config(config=cfg, evidence_registry=mock_reg)
     payload, blocks = _make_two_block_payload()
 
     bundle_a = gateway.build_bundle_from_context(payload)
@@ -252,6 +254,27 @@ def test_p6_3_snapshot_determinism_and_tamper_detection(tmp_path: Path) -> None:
         )
         repo.persist_chunks_atomically(doc.document_id, [parent], [child])
         registry.register_document_evidence(doc, [parent], [child])
+        from ragnarok.evidence.contract import EligibilityDecisionRecord, EvidenceInstance
+        from ragnarok.evidence.registry import compute_normalized_passage_hash
+        inst = registry.create_instances([
+            EvidenceInstance(
+                query_id=raes_bundle.query_id,
+                evidence_id=parent.parent_chunk_id,
+                content_version=1,
+                normalized_passage_hash=compute_normalized_passage_hash(parent.content),
+                retrieval_rank=1,
+            )
+        ])[0]
+        registry.record_decision(
+            EligibilityDecisionRecord(
+                instance_id=inst.instance_id,
+                evidence_id=parent.parent_chunk_id,
+                content_version=1,
+                state="ADMITTED",
+                reason_codes=["ALL_CLEAR"],
+                mandatory_assessments_present=True,
+            )
+        )
     reg_gateway = UniversalGenerationGateway.from_config(config=cfg, evidence_registry=registry)
     assert reg_gateway.verify_request(
         GenerationGatewayRequest(query="test", mode="grounded_rag", evidence_bundle=raes_bundle)
@@ -287,7 +310,9 @@ async def test_p6_3_streaming_and_security_modes_enforce_grounding_and_snapshot(
     contradicting_nli = MagicMock()
     contradicting_nli.predict_grounding_score.return_value = {"contradiction": 0.92, "entailment": 0.05}
 
-    gateway = UniversalGenerationGateway.from_config(config=cfg, client=_StubClient())
+    mock_reg = MagicMock()
+    mock_reg.verify_version.return_value = True
+    gateway = UniversalGenerationGateway.from_config(config=cfg, client=_StubClient(), evidence_registry=mock_reg)
     gateway.output_guard = OutputGuard(config=cfg.guardrails, nli_classifier=contradicting_nli)
 
     payload, _ = _make_two_block_payload()

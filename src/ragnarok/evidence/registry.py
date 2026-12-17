@@ -62,6 +62,14 @@ class EvidenceRegistry:
             return f"mem:{id(self.pool)}"
         return str(Path(db_path_str).resolve())
 
+    def _cache_invalidate_records(self, evidence_ids: list[UUID]) -> None:
+        if not evidence_ids:
+            return
+        db_key = self._db_cache_key()
+        with _RECORDS_CACHE_LOCK:
+            for ev_id in evidence_ids:
+                _RECORDS_CACHE.pop((db_key, ev_id), None)
+
     def _cache_put_records(self, records: list[EvidenceRecord]) -> None:
         if not records:
             return
@@ -163,7 +171,17 @@ class EvidenceRegistry:
                         publisher_identity, origin_uri, provenance_status
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (evidence_id) DO NOTHING;
+                    ON CONFLICT (evidence_id) DO UPDATE SET
+                        document_id = excluded.document_id,
+                        parent_chunk_id = excluded.parent_chunk_id,
+                        chunk_id = excluded.chunk_id,
+                        content_version = excluded.content_version,
+                        source_file_hash = excluded.source_file_hash,
+                        normalized_passage_hash = excluded.normalized_passage_hash,
+                        publisher_identity = excluded.publisher_identity,
+                        origin_uri = excluded.origin_uri,
+                        provenance_status = excluded.provenance_status
+                    WHERE excluded.content_version > evidence_records.content_version;
                     """,
                     (
                         rec.evidence_id,
@@ -178,8 +196,9 @@ class EvidenceRegistry:
                         rec.provenance_status,
                     ),
                 )
-        self._cache_put_records(records)
-        return records
+        self._cache_invalidate_records([r.evidence_id for r in records])
+        persisted = self.get_records_batch([r.evidence_id for r in records])
+        return [persisted.get(r.evidence_id, r) for r in records]
 
     def get_record(self, evidence_id: UUID) -> EvidenceRecord | None:
         """Fetches a canonical EvidenceRecord by its evidence_id (read-through cached)."""
@@ -447,6 +466,38 @@ class EvidenceRegistry:
                 WHERE evidence_id = ? AND content_version = ?;
                 """,
                 (evidence_id, content_version),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            reasons = json.loads(row[5]) if isinstance(row[5], str) else (row[5] or [])
+            return EligibilityDecisionRecord(
+                decision_id=row[0],
+                instance_id=row[1],
+                evidence_id=row[2],
+                content_version=row[3],
+                state=row[4],
+                reason_codes=reasons,
+                mandatory_assessments_present=bool(row[6]),
+                created_at=row[7],
+            )
+
+    def get_decision_for_query(
+        self, query_id: UUID, evidence_id: UUID, content_version: int = 1
+    ) -> EligibilityDecisionRecord | None:
+        """Reads the latest eligibility decision scoped to a specific (query_id, evidence_id, content_version)."""
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT d.decision_id, d.instance_id, d.evidence_id, d.content_version,
+                       d.state, d.reason_codes, d.mandatory_assessments_present, d.created_at
+                FROM eligibility_decisions d
+                JOIN evidence_instances i ON d.instance_id = i.instance_id
+                WHERE i.query_id = ? AND d.evidence_id = ? AND d.content_version = ?
+                ORDER BY d.created_at DESC
+                LIMIT 1;
+                """,
+                (query_id, evidence_id, content_version),
             )
             row = cur.fetchone()
             if row is None:

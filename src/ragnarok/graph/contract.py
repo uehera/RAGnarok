@@ -18,6 +18,7 @@ GraphEdgeType = Literal[
     "OVERLAPS",
     "CONTAINS",
 ]
+GroupingPolicy = Literal["legacy_v1", "verified_lineage_v2"]
 
 
 class EvidenceGraphNode(BaseModel):
@@ -50,10 +51,18 @@ class EvidenceGraph(BaseModel):
     nodes: list[EvidenceGraphNode] = Field(default_factory=list)
     edges: list[EvidenceGraphEdge] = Field(default_factory=list)
 
-    def independent_support_groups(self, evidence_ids: list[UUID]) -> dict[UUID, int]:
+    def independent_support_groups(
+        self,
+        evidence_ids: list[UUID],
+        policy: GroupingPolicy = "legacy_v1",
+    ) -> dict[UUID, int]:
         """
-        Clusters evidence IDs connected by SAME_ORIGIN, DERIVED_FROM, or OVERLAPS
-        into shared corroboration group IDs so derivative repetition is not double-counted.
+        Clusters evidence IDs into shared corroboration group IDs so derivative repetition
+        is not double-counted.
+
+        Under ``legacy_v1``, SAME_ORIGIN, DERIVED_FROM, and OVERLAPS edges are unioned
+        regardless of verification status. Under ``verified_lineage_v2``, only verified
+        SAME_ORIGIN and verified DERIVED_FROM edges are unioned.
         """
         parent: dict[UUID, UUID] = {eid: eid for eid in evidence_ids}
 
@@ -69,8 +78,12 @@ class EvidenceGraph(BaseModel):
                 parent[rb] = ra
 
         for edge in self.edges:
+            if policy == "verified_lineage_v2":
+                should_union = edge.verified and edge.edge_type in ("SAME_ORIGIN", "DERIVED_FROM")
+            else:
+                should_union = edge.edge_type in ("SAME_ORIGIN", "DERIVED_FROM", "OVERLAPS")
             if (
-                edge.edge_type in ("SAME_ORIGIN", "DERIVED_FROM", "OVERLAPS")
+                should_union
                 and edge.source_node_id in parent
                 and edge.target_node_id in parent
             ):

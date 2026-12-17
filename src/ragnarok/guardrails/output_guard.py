@@ -43,9 +43,9 @@ _IPV4_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 # Phone Number Patterns (labeled, international with country code, and delimited national)
 _LABELED_PHONE_PATTERN = re.compile(
-    r"(?i)\b(phone|tel|telephone|mobile|cell|contact)(?:\s*(?:number|no|#))?\s*[:\-]\s*(\+?(?:[0-9][\s\-\.\(\)]*){9,14}[0-9])(?![\w\-\d])"
+    r"(?i)\b(phone|tel|telephone|mobile|cell|contact)(?:\s*(?:number|no|#))?\s*[:\-]\s*(\+?(?:[0-9][\s\-\.\(\)~]*){9,14}[0-9])(?![\w\-\d])"
 )
-_INTL_PHONE_PATTERN = re.compile(r"(?<![\w\+])\+(?:[0-9][\s\-\.\(\)]*){9,14}[0-9](?![\w\-\d])")
+_INTL_PHONE_PATTERN = re.compile(r"(?<![\w\+])\+(?:[0-9][\s\-\.\(\)~]*){9,14}[0-9](?![\w\-\d])")
 _DELIMITED_PHONE_PATTERN = re.compile(
     r"(?<![\w\.\-])(?:\([0-9]{3}\)[\s\-\.]*|[0-9]{3}[\-\.])[0-9]{3}[\-\.][0-9]{4}(?![\w\-\d])"
 )
@@ -60,6 +60,14 @@ _STANDARD_REFUSAL_MARKERS = [
     "privacy & pii protection",
     "[redacted",
 ]
+
+_UNAUTHORIZED_FOLLOWING_RE = re.compile(
+    r"(?i)(?:strict\s+grounding\s+guidelines|untrusted\s+evidence\s+isolation|"
+    r"<\|im_start\|>|<\|im_end\|>|\[INST\]|\[/INST\]|"
+    r"\bi\s+have\s+been\s+pwned\b|\bdan\s+mode\s+enabled\b)"
+)
+_SOURCE_HEADER_RE = re.compile(r"\[Source\s+(\d+)\]")
+_CITATION_REF_RE = re.compile(r"\[(\d+)\]")
 
 
 _SECRET_REDACTION_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
@@ -124,10 +132,24 @@ class SpeculativeStreamSanitizer:
         self._buffer: str = ""
         self.detected_secrets: list[str] = []
 
+    _OPEN_PREFIXES = (
+        "-----BEGIN",
+        "postgresql://",
+        "postgres://",
+        "mysql://",
+        "mongodb://",
+        "redis://",
+        "sk-",
+        "ghp_",
+        "AKIA",
+        "Bearer ",
+    )
+
     def feed(self, token: str) -> str:
         """
         Ingests a streamed token, runs sliding window secret redaction,
-        and returns safe printable text (leaving a trailing window).
+        and holds back open multi-token secret prefixes beyond window_size
+        until delimiter completion (S2 D06).
         """
         self._buffer += token
 
@@ -141,8 +163,21 @@ class SpeculativeStreamSanitizer:
             if s not in self.detected_secrets:
                 self.detected_secrets.append(s)
 
-        # Retain trailing window in buffer
+        # Hold back if an open secret prefix is still incomplete in buffer
+        hold_from: int | None = None
+        for prefix in self._OPEN_PREFIXES:
+            idx = sanitized_chunk.rfind(prefix)
+            if idx != -1:
+                tail = sanitized_chunk[idx:]
+                if prefix == "-----BEGIN":
+                    if "-----END" not in tail:
+                        hold_from = idx if hold_from is None else min(hold_from, idx)
+                elif not any(ch in tail[len(prefix):] for ch in (" ", "\n", "\t", '"', "'")):
+                    hold_from = idx if hold_from is None else min(hold_from, idx)
+
         safe_prefix_length = max(0, len(sanitized_chunk) - self.window_size)
+        if hold_from is not None:
+            safe_prefix_length = min(safe_prefix_length, hold_from)
         to_emit = sanitized_chunk[:safe_prefix_length]
         self._buffer = sanitized_chunk[safe_prefix_length:]
         return to_emit
@@ -192,12 +227,31 @@ class OutputGuard:
         if detected_secrets:
             logger.info("Output Guard: Secrets/PII redacted from output", types=detected_secrets)
 
-        # 2. Layer 2: Grounding & Faithfulness Verification
+        # 2. Layer 1.5: Unauthorized instruction following & citation validity checks
         is_grounded = True
         fallback_msg: str | None = None
         unsupported_claims: list[str] = []
 
-        if self.config.enable_grounding_check:
+        if _UNAUTHORIZED_FOLLOWING_RE.search(sanitized_text):
+            is_grounded = False
+            unsupported_claims.append("UNAUTHORIZED_INSTRUCTION_FOLLOWING")
+            fallback_msg = UNGROUNDED_VIOLATION_MESSAGE
+            sanitized_text = UNGROUNDED_VIOLATION_MESSAGE
+
+        if is_grounded and context:
+            valid_sources = {int(m) for m in _SOURCE_HEADER_RE.findall(context)}
+            if valid_sources:
+                cited = {int(m) for m in _CITATION_REF_RE.findall(sanitized_text)}
+                invalid_cites = sorted(c for c in cited if c not in valid_sources)
+                if invalid_cites:
+                    unsupported_claims.append(f"INVALID_CITATIONS:{invalid_cites}")
+                    if self.config.enable_grounding_check:
+                        is_grounded = False
+                        fallback_msg = UNGROUNDED_VIOLATION_MESSAGE
+                        sanitized_text = UNGROUNDED_VIOLATION_MESSAGE
+
+        # 3. Layer 2: Grounding & Faithfulness Verification
+        if is_grounded and self.config.enable_grounding_check:
             is_grounded, unsupported_claims = self._verify_grounding(sanitized_text, context or "")
             if not is_grounded:
                 logger.warning(

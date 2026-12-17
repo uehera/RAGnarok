@@ -419,8 +419,8 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
     guard_service = GuardrailsService.from_config(config=config)
 
     async def event_generator():
-        # 1. Input Guardrails Check
-        guard_decision = guard_service.validate_input(req.query)
+        # 1. Input Guardrails Check (async Tier-2 non-blocking)
+        guard_decision = await guard_service.validate_input_async(req.query)
         if not guard_decision.is_safe or (
             config.guardrails.strict_mode and not guard_decision.is_topical
         ):

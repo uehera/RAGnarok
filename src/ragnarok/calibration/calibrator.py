@@ -148,25 +148,44 @@ def load_and_verify_calibration_profile(
 class RiskCalibrator:
     """Applies dimension-specific temperature scaling and missing-data uncertainty propagation."""
 
-    def __init__(self, profiles: dict[AssessorType, CalibrationProfile] | None = None) -> None:
+    def __init__(
+        self,
+        profiles: dict[AssessorType, CalibrationProfile] | None = None,
+        calibration_profile: Any | None = None,
+    ) -> None:
         self.profiles: dict[AssessorType, CalibrationProfile] = profiles or {
             "PRA": CalibrationProfile(assessor_type="PRA", temperature=1.0, bias=0.0),
             "IRA": CalibrationProfile(assessor_type="IRA", temperature=0.85, bias=0.1),
             "InRA": CalibrationProfile(assessor_type="InRA", temperature=0.75, bias=0.0),
             "CRA": CalibrationProfile(assessor_type="CRA", temperature=1.0, bias=0.0),
         }
+        self.calibration_profile = calibration_profile
 
     def calibrate(self, output: AssessorOutput) -> CalibratedRisk:
         profile = self.profiles.get(
             output.assessor_type,
             CalibrationProfile(assessor_type=output.assessor_type),
         )
+        temp = profile.temperature
+        bias = profile.bias
+        cal_ver = profile.version
+        vp = getattr(self, "calibration_profile", None)
+        if vp is not None:
+            vp_assessor = getattr(vp, "assessor_id", None) if not isinstance(vp, dict) else vp.get("assessor_id")
+            if vp_assessor is None or vp_assessor == output.assessor_type:
+                fp = getattr(vp, "fitted_parameters", None) if not isinstance(vp, dict) else vp.get("fitted_parameters")
+                if isinstance(fp, dict) and "temperature" in fp and "bias" in fp:
+                    temp = float(fp["temperature"])
+                    bias = float(fp["bias"])
+                    pid = getattr(vp, "profile_id", None) if not isinstance(vp, dict) else vp.get("profile_id") or vp.get("id")
+                    if pid:
+                        cal_ver = str(pid)
         if output.raw_score <= 0.0:
             cal_score = 0.0
         elif output.raw_score >= 1.0:
             cal_score = 1.0
         else:
-            cal_score = _sigmoid((_logit(output.raw_score) + profile.bias) / profile.temperature)
+            cal_score = _sigmoid((_logit(output.raw_score) + bias) / temp)
 
         uncertainty = output.uncertainty
         if output.availability_state != "AVAILABLE":
@@ -179,7 +198,7 @@ class RiskCalibrator:
             raw_score=output.raw_score,
             calibrated_score=round(cal_score, 4),
             uncertainty=round(uncertainty, 4),
-            calibration_version=profile.version,
+            calibration_version=cal_ver,
             availability_state=output.availability_state,
             reason_codes=list(output.reason_codes),
         )

@@ -24,6 +24,7 @@ from ragnarok.assessors import (
     IntegrityRiskAssessor,
     ProvenanceRiskAssessor,
 )
+from ragnarok.assessors.poisoning import compute_safer_rag_signals
 from ragnarok.calibration import CalibratedRisk, RiskCalibrator
 from ragnarok.context.contract import AssembledContextPayload, ExpandedParentContext
 from ragnarok.context.formatter import ContextFormatter
@@ -45,8 +46,9 @@ from ragnarok.evidence.registry import EvidenceRegistry, compute_normalized_pass
 from ragnarok.features import FeatureExtractionPipeline
 from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 from ragnarok.graph import EvidenceGraph, EvidenceGraphBuilder
+from ragnarok.graph.contract import GroupingPolicy
 from ragnarok.optimizer import EvidenceOptimizer, OptimizedEvidenceSet, OptimizerConfig
-from ragnarok.optimizer.contract import SelectionMode
+from ragnarok.optimizer.contract import ConflictSelectionPolicy, SelectionMode
 from ragnarok.policy import EligibilityPolicyConfig, SecurityEligibilityPolicy
 
 if TYPE_CHECKING:
@@ -67,6 +69,18 @@ class RaesAblationConfig(BaseModel):
     enable_conflict_preservation: bool = True
     adaptive_budgeting: bool = True
     selection_mode: SelectionMode = "adaptive"
+    grouping_policy: GroupingPolicy = "legacy_v1"
+    gamma_redundancy: float = 0.0
+    conflict_selection_policy: ConflictSelectionPolicy = "legacy_v1"
+    eta_conflict_pair: float = 0.25
+    adaptive_diversity_alpha: float = 0.0
+    enable_novelty_relief: bool = False
+    novelty_rho: float = 0.5
+    min_conflict_confidence: float = 0.0
+    risk_penalty_weight: float = 0.0
+    min_gain_threshold: float | None = None
+    enable_safer_rag: bool = True
+    max_nli_pairs_per_query: int = 10
 
     @model_validator(mode="after")
     def _validate_mode_consistency(self) -> RaesAblationConfig:
@@ -108,6 +122,26 @@ class RaesExecutionResult(BaseModel):
     model_execution_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+RAES_S2_VERSION = "raes.s2.security_corrected.v1"
+RAES_OPT_VERSION = "raes.opt.s2_plus.v1"
+
+_SHARED_CL100K_ENC = None
+
+
+def _count_cl100k_with_overhead(text: str, overhead: int = 24) -> int:
+    global _SHARED_CL100K_ENC
+    if _SHARED_CL100K_ENC is None:
+        try:
+            import tiktoken
+
+            _SHARED_CL100K_ENC = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _SHARED_CL100K_ENC = False
+    if _SHARED_CL100K_ENC:
+        return len(_SHARED_CL100K_ENC.encode(text)) + overhead
+    return max(1, (len(text) + 3) // 4) + overhead
+
+
 class RaesPipeline:
     """Orchestrates parent-child reassessment, graph construction, and evidence optimization."""
 
@@ -124,6 +158,7 @@ class RaesPipeline:
         model_config: RaesModelConfig | None = None,
         model_registry: RaesModelRegistry | None = None,
         async_audit: bool = False,
+        calibration_profile: Any | None = None,
     ) -> None:
         try:
             self.ablation_config = ablation_config or RaesAblationConfig()
@@ -154,7 +189,10 @@ class RaesPipeline:
                 )
             else:
                 self.feature_pipeline = FeatureExtractionPipeline()
-            self.calibrator = calibrator or RiskCalibrator()
+            if calibrator is not None:
+                self.calibrator = calibrator
+            else:
+                self.calibrator = RiskCalibrator(calibration_profile=calibration_profile)
             if policy is not None:
                 self.policy = policy
             elif (
@@ -174,6 +212,7 @@ class RaesPipeline:
             self.graph_builder = graph_builder or EvidenceGraphBuilder(
                 enable_source_dependence_graph=self.ablation_config.enable_source_dependence_graph,
                 enable_conflict_edges=self.ablation_config.enable_conflict_edges,
+                grouping_policy=self.ablation_config.grouping_policy,
             )
             self.optimizer = optimizer or EvidenceOptimizer(
                 OptimizerConfig(
@@ -181,6 +220,16 @@ class RaesPipeline:
                     enable_corroboration_bonus=self.ablation_config.enable_corroboration_bonus,
                     enable_source_dependence_discounting=self.ablation_config.enable_source_dependence_discounting,
                     selection_mode=self.ablation_config.selection_mode,
+                    grouping_policy=self.ablation_config.grouping_policy,
+                    gamma_redundancy=self.ablation_config.gamma_redundancy,
+                    conflict_selection_policy=self.ablation_config.conflict_selection_policy,
+                    eta_conflict_pair=self.ablation_config.eta_conflict_pair,
+                    adaptive_diversity_alpha=self.ablation_config.adaptive_diversity_alpha,
+                    enable_novelty_relief=self.ablation_config.enable_novelty_relief,
+                    novelty_rho=self.ablation_config.novelty_rho,
+                    min_conflict_confidence=self.ablation_config.min_conflict_confidence,
+                    risk_penalty_weight=self.ablation_config.risk_penalty_weight,
+                    min_gain_threshold=self.ablation_config.min_gain_threshold,
                 )
             )
             self.formatter = formatter or ContextFormatter()
@@ -219,6 +268,12 @@ class RaesPipeline:
             p.parent_chunk_id: p for p in expanded_parents
         }
         all_contents = [p.content for p in expanded_parents]
+        safer_signals = (
+            compute_safer_rag_signals(query, all_contents)
+            if self.ablation_config.enable_safer_rag
+            else []
+        )
+        residual_risk_by_id: dict[UUID, float] = {}
         parent_hashes: dict[UUID, str] = {
             p.parent_chunk_id: compute_normalized_passage_hash(p.content)
             for p in expanded_parents
@@ -267,14 +322,25 @@ class RaesPipeline:
                     },
                 ) from exc
 
+        unique_pubs = {
+            r.publisher_identity.strip().lower()
+            for r in records_map.values()
+            if r.publisher_identity and r.publisher_identity.strip()
+        }
+        unique_publishers_count = max(1, len(unique_pubs)) if unique_pubs else 1
+
         pending_assessments: list[EvidenceAssessmentRecord] = []
         pending_decisions: list[EligibilityDecisionRecord] = []
+
+        if self.ablation_config.enable_ira and hasattr(self.feature_pipeline, "prewarm_injection_cache"):
+            self.feature_pipeline.prewarm_injection_cache(all_contents)
 
         for idx, parent in enumerate(expanded_parents):
             ev_id = parent.parent_chunk_id
             p_hash = parent_hashes[ev_id]
             contents[ev_id] = parent.content
-            token_counts[ev_id] = max(1, (len(parent.content) + 3) // 4)
+            block_overhead = 24 if max_tokens >= 1000 else (16 if max_tokens >= 64 else 0)
+            token_counts[ev_id] = _count_cl100k_with_overhead(parent.content, overhead=block_overhead)
 
             rec: EvidenceRecord | None = None
             version_valid = True
@@ -312,6 +378,10 @@ class RaesPipeline:
                     record=rec,
                     peer_contents=peers,
                     version_valid=version_valid,
+                    unique_publishers_count=unique_publishers_count,
+                    safer_rag_poison_risk=safer_signals[idx]["poison_risk"] if idx < len(safer_signals) else None,
+                    query=query,
+                    skip_passage_nli=True,
                 )
                 if "J10" in features.instruction:
                     j10_avails.append(features.instruction["J10"].availability)
@@ -332,6 +402,12 @@ class RaesPipeline:
                 calibrated: dict[AssessorType, CalibratedRisk] = {
                     k: self.calibrator.calibrate(v) for k, v in raw_outputs.items()
                 }
+                avail_scores = [
+                    c.calibrated_score
+                    for k, c in calibrated.items()
+                    if k in ("PRA", "IRA", "InRA") and c.availability_state == "AVAILABLE"
+                ]
+                residual_risk_by_id[ev_id] = max(avail_scores) if avail_scores else 0.0
                 for a_type, cal in calibrated.items():
                     prev = assessor_statuses.get(a_type)
                     if cal.availability_state == "UNAVAILABLE":
@@ -402,6 +478,39 @@ class RaesPipeline:
             else:
                 self._persist_audit_batch(pending_assessments, pending_decisions, instances)
 
+        # Build explicit pair-specific conflict assessments strictly over ADMITTED instances (R04)
+        # Bound neural C09 NLI to the top-K highest-overlap pairs per query (preserving 100% on <=K pairs)
+        pairwise_conflicts: dict[tuple[UUID, UUID], dict[str, Any]] = {}
+        if self.ablation_config.enable_conflict_edges and self.ablation_config.enable_cra:
+            from ragnarok.features.extractors import _conflict_content_stems
+
+            stems_by_id = {
+                inst.evidence_id: _conflict_content_stems(contents[inst.evidence_id])
+                for inst in admitted_instances
+            }
+            pair_list: list[tuple[int, UUID, UUID]] = []
+            for i in range(len(admitted_instances)):
+                for j in range(i + 1, len(admitted_instances)):
+                    a_id = admitted_instances[i].evidence_id
+                    b_id = admitted_instances[j].evidence_id
+                    overlap = len(stems_by_id[a_id] & stems_by_id[b_id])
+                    pair_list.append((overlap, a_id, b_id))
+            pair_list.sort(key=lambda t: t[0], reverse=True)
+            k_cap = max(0, int(self.ablation_config.max_nli_pairs_per_query))
+            top_k_nli = {(a_id, b_id) for ov, a_id, b_id in pair_list[:k_cap] if ov >= 1}
+            if top_k_nli and hasattr(self.feature_pipeline, "prewarm_pairwise_nli_cache"):
+                self.feature_pipeline.prewarm_pairwise_nli_cache(
+                    [(contents[a_id], contents[b_id]) for a_id, b_id in top_k_nli]
+                )
+            for _, a_id, b_id in pair_list:
+                pairwise_conflicts[(a_id, b_id)] = self.feature_pipeline.assess_pairwise_conflict(
+                    a_id,
+                    contents[a_id],
+                    b_id,
+                    contents[b_id],
+                    use_nli=((a_id, b_id) in top_k_nli),
+                )
+
         # Build Evidence Relationship Graph over admitted instances
         try:
             graph = self.graph_builder.build(
@@ -410,6 +519,7 @@ class RaesPipeline:
                 contents=contents,
                 records=records,
                 cra_outputs=cra_outputs,
+                pairwise_conflicts=pairwise_conflicts,
             )
 
             # Optimize selection
@@ -421,6 +531,7 @@ class RaesPipeline:
                 contents=contents,
                 token_counts=token_counts,
                 graph=graph,
+                residual_risk_by_id=residual_risk_by_id,
             )
         except RaesEnforcementError:
             raise

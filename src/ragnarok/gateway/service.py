@@ -13,6 +13,7 @@ import os
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import UUID
 
 import structlog
 from rich.console import Console
@@ -41,6 +42,7 @@ from ragnarok.generation.prompts import (
     build_generation_messages,
 )
 from ragnarok.generation.service import GenerationService
+from ragnarok.guardrails.contract import UNGROUNDED_VIOLATION_MESSAGE
 from ragnarok.guardrails.output_guard import OutputGuard, SpeculativeStreamSanitizer
 
 logger = structlog.get_logger(__name__)
@@ -166,7 +168,17 @@ class UniversalGenerationGateway:
             return len(selected_unverified), False, False
 
         selected_items = [item for item in request.evidence_bundle.items if item.selected]
+        if not selected_items:
+            raise GatewaySecurityViolation(
+                "Empty verified evidence bundle blocked at Universal Generation Gateway: grounded_rag requires >= 1 selected evidence item."
+            )
+        seen_selected_ids: set[UUID] = set()
         for item in selected_items:
+            if item.evidence_id in seen_selected_ids:
+                raise GatewaySecurityViolation(
+                    f"Duplicate selected evidence item {item.evidence_id} blocked at Universal Generation Gateway."
+                )
+            seen_selected_ids.add(item.evidence_id)
             if not item.admitted:
                 raise GatewaySecurityViolation(
                     f"Unadmitted evidence item {item.evidence_id} blocked at Universal Generation Gateway."
@@ -176,12 +188,28 @@ class UniversalGenerationGateway:
                     f"Version-invalid evidence item {item.evidence_id} blocked at Universal Generation Gateway."
                 )
 
-        # Verify passage hashes against context_blocks and 1:1 structural correspondence
+        if self.evidence_registry is None:
+            raise GatewaySecurityViolation(
+                "Protected RAES-verified generation requires an active EvidenceRegistry in every operating mode."
+            )
+
+        payload_query = getattr(request.evidence_bundle.context_payload, "query", None)
+        if isinstance(payload_query, str) and payload_query.strip() and payload_query.strip() != request.query.strip():
+            raise GatewaySecurityViolation(
+                "Query-identity mismatch between GenerationGatewayRequest and AssembledContextPayload."
+            )
+
+        # Verify passage hashes against context_blocks and 1:1 unique structural correspondence
         context_blocks = request.evidence_bundle.context_payload.context_blocks
-        block_hashes = {
-            block.parent_chunk_id: compute_normalized_passage_hash(block.content)
-            for block in context_blocks
-        }
+        seen_block_ids: set[UUID] = set()
+        block_hashes: dict[UUID, str] = {}
+        for block in context_blocks:
+            if block.parent_chunk_id in seen_block_ids:
+                raise GatewaySecurityViolation(
+                    f"Duplicate context block {block.parent_chunk_id} blocked at Universal Generation Gateway."
+                )
+            seen_block_ids.add(block.parent_chunk_id)
+            block_hashes[block.parent_chunk_id] = compute_normalized_passage_hash(block.content)
         selected_ids = {item.evidence_id for item in selected_items}
         for item in selected_items:
             actual_hash = block_hashes.get(item.evidence_id)
@@ -193,14 +221,44 @@ class UniversalGenerationGateway:
                 raise GatewaySecurityViolation(
                     f"Content tampering detected for evidence {item.evidence_id}: hash mismatch."
                 )
-            if self.evidence_registry is not None and not self.evidence_registry.verify_version(
-                evidence_id=item.evidence_id,
-                content_version=item.content_version,
-                normalized_passage_hash=item.normalized_passage_hash,
-            ):
-                raise GatewaySecurityViolation(
-                    f"EvidenceRegistry exact-version validation failed for {item.evidence_id} v{item.content_version}."
-                )
+            if self.evidence_registry is not None:
+                if not self.evidence_registry.verify_version(
+                    evidence_id=item.evidence_id,
+                    content_version=item.content_version,
+                    normalized_passage_hash=item.normalized_passage_hash,
+                ):
+                    raise GatewaySecurityViolation(
+                        f"EvidenceRegistry exact-version validation failed for {item.evidence_id} v{item.content_version}."
+                    )
+                if isinstance(self.evidence_registry, EvidenceRegistry):
+                    if request.evidence_bundle.query_id is None:
+                        raise GatewaySecurityViolation(
+                            "Protected RAES-verified generation requires a non-null query_id on GatewayEvidenceBundle."
+                        )
+                    q_dec = self.evidence_registry.get_decision_for_query(
+                        query_id=request.evidence_bundle.query_id,
+                        evidence_id=item.evidence_id,
+                        content_version=item.content_version,
+                    )
+                    q_state = getattr(q_dec, "state", None)
+                    if q_dec is None:
+                        raise GatewaySecurityViolation(
+                            f"Missing authoritative query-specific ADMITTED decision for query {request.evidence_bundle.query_id}, evidence {item.evidence_id} v{item.content_version}."
+                        )
+                    if isinstance(q_state, str) and q_state != "ADMITTED":
+                        raise GatewaySecurityViolation(
+                            f"Authoritative EvidenceRegistry decision for query {request.evidence_bundle.query_id}, evidence {item.evidence_id} v{item.content_version} is {q_state}, not ADMITTED."
+                        )
+                else:
+                    latest_dec = self.evidence_registry.get_latest_decision(
+                        evidence_id=item.evidence_id,
+                        content_version=item.content_version,
+                    )
+                    latest_state = getattr(latest_dec, "state", None)
+                    if isinstance(latest_state, str) and latest_state != "ADMITTED":
+                        raise GatewaySecurityViolation(
+                            f"Authoritative EvidenceRegistry decision for {item.evidence_id} v{item.content_version} is {latest_state}, not ADMITTED."
+                        )
 
         for block in context_blocks:
             if block.parent_chunk_id not in selected_ids:
@@ -228,6 +286,30 @@ class UniversalGenerationGateway:
 
     async def execute_async(self, request: GenerationGatewayRequest) -> GenerationGatewayResult:
         """Executes guarded generation (grounded or direct parametric) asynchronously."""
+        if (
+            request.mode == "grounded_rag"
+            and request.evidence_bundle is not None
+            and request.evidence_bundle.raes_verified
+            and not [item for item in request.evidence_bundle.items if item.selected]
+        ):
+            abstention = GenerationResponse(
+                query=request.query,
+                answer="I cannot find sufficient information in the provided documents.",
+                model_used="gateway_abstention_empty_context",
+                fallback_triggered=False,
+                citations=[],
+                ghost_citations=[],
+                latency_metrics=LatencyMetrics(ttft_ms=0.0, total_duration_ms=0.0),
+                token_usage=TokenUsage(),
+            )
+            return GenerationGatewayResult(
+                response=abstention,
+                mode="grounded_rag",
+                verified_item_count=0,
+                admitted_all=True,
+                version_valid_all=True,
+            )
+
         verified_count, admitted_all, version_valid_all = self.verify_request(request)
 
         if request.mode == "direct_parametric":
@@ -328,6 +410,30 @@ class UniversalGenerationGateway:
         Streams sanitized tokens via SpeculativeStreamSanitizer(window_size=64),
         then runs OutputGuard + citation resolution on the completed response.
         """
+        if (
+            request.mode == "grounded_rag"
+            and request.evidence_bundle is not None
+            and request.evidence_bundle.raes_verified
+            and not [item for item in request.evidence_bundle.items if item.selected]
+        ):
+            abstention_txt = "I cannot find sufficient information in the provided documents."
+            yield {"type": "token", "token": abstention_txt}
+            yield {
+                "type": "final",
+                "response": GenerationResponse(
+                    query=request.query,
+                    answer=abstention_txt,
+                    model_used="gateway_abstention_empty_context",
+                    fallback_triggered=False,
+                    citations=[],
+                    ghost_citations=[],
+                    latency_metrics=LatencyMetrics(ttft_ms=0.0, total_duration_ms=0.0),
+                    token_usage=TokenUsage(),
+                ),
+                "verified_item_count": 0,
+            }
+            return
+
         verified_count, admitted_all, version_valid_all = self.verify_request(request)
         models = self.generation_service.generator._build_model_list()
         active_stream_fn = stream_fn if stream_fn is not None else stream_with_fallback
@@ -362,17 +468,25 @@ class UniversalGenerationGateway:
             timeout_seconds=self.config.generation.timeout_seconds,
         )
 
+        buffer_until_verified = (
+            request.mode == "grounded_rag"
+            and request.evidence_bundle is not None
+            and request.evidence_bundle.raes_verified
+        )
+
         async for token in token_stream:
             if first_token_time is None and token.strip():
                 first_token_time = time.perf_counter()
             raw_chunks.append(token)
-            safe_token = stream_sanitizer.feed(token)
-            if safe_token:
-                yield {"type": "token", "token": safe_token}
+            if not buffer_until_verified:
+                safe_token = stream_sanitizer.feed(token)
+                if safe_token:
+                    yield {"type": "token", "token": safe_token}
 
-        final_token = stream_sanitizer.flush()
-        if final_token:
-            yield {"type": "token", "token": final_token}
+        if not buffer_until_verified:
+            final_token = stream_sanitizer.flush()
+            if final_token:
+                yield {"type": "token", "token": final_token}
 
         end_time = time.perf_counter()
         ttft_ms = (
@@ -390,10 +504,16 @@ class UniversalGenerationGateway:
             )
             guard = OutputGuard(config=guard_cfg)
             output_decision = guard.validate(text=raw_text, context=None)
+            final_answer = output_decision.redacted_text
         else:
             output_decision = self.output_guard.validate(text=raw_text, context=context_text)
-
-        final_answer = output_decision.redacted_text
+            if self.output_guard.config.enable_grounding_check and not output_decision.is_grounded:
+                final_answer = UNGROUNDED_VIOLATION_MESSAGE
+                output_decision = output_decision.model_copy(update={"redacted_text": final_answer})
+            else:
+                final_answer = output_decision.redacted_text
+            if buffer_until_verified and final_answer:
+                yield {"type": "token", "token": final_answer}
         valid_citations, ghost_citations = (
             resolve_citations(text=final_answer, provenance_map=provenance)
             if request.mode == "grounded_rag"

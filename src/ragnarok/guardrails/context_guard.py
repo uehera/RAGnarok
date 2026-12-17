@@ -107,10 +107,41 @@ class ContextSecurityGuard:
                             detected_tags.append(tag_label)
                         for m in matches:
                             threat_snippets.append(m.group(0)[:120])
-                        if self.action == "sanitize" and origin == "Direct Text":
-                            sanitized_content = pattern.sub(
-                                f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized_content
-                            )
+                        if self.action == "sanitize":
+                            if origin == "Direct Text":
+                                sanitized_content = pattern.sub(
+                                    f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized_content
+                                )
+                            else:
+                                import base64 as _b64
+                                import re as _re
+
+                                cleaned_zw = _re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]", "", sanitized_content)
+                                cleaned_zw = pattern.sub(
+                                    f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {tag} ({origin})]", cleaned_zw
+                                )
+
+                                def _redact_encoded(
+                                    tok_match: _re.Match[str],
+                                    _pat: object = pattern,
+                                    _tag: str = tag,
+                                    _origin: str = origin,
+                                ) -> str:
+                                    tok = tok_match.group(0)
+                                    try:
+                                        dec = _b64.b64decode(tok + "=" * (-len(tok) % 4)).decode("utf-8", errors="ignore")
+                                        if _pat.search(dec):  # type: ignore[attr-defined]
+                                            return f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {_tag} ({_origin})]"
+                                    except Exception:
+                                        pass
+                                    return tok
+
+                                cleaned_zw = _re.sub(r"[A-Za-z0-9+/=]{16,}", _redact_encoded, cleaned_zw)
+                                if cleaned_zw == sanitized_content:
+                                    cleaned_zw = f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {tag} ({origin})]\n" + _re.sub(
+                                        r"%[0-9A-Fa-f]{2}", "", cleaned_zw
+                                    )
+                                sanitized_content = cleaned_zw
 
             if detected_tags:
                 all_threats.extend(detected_tags)
@@ -138,7 +169,15 @@ class ContextSecurityGuard:
                     continue
 
                 if self.action == "sanitize":
-                    # Update parent content in place with defanged version
+                    # Re-verify sanitized_content across all normalized variants; drop if any directive survives
+                    still_unsafe = any(
+                        pattern.search(var)
+                        for _, var in extract_normalized_variants_with_origins(sanitized_content)
+                        for _, pattern in _DOCUMENT_INJECTION_PATTERNS
+                    )
+                    if still_unsafe:
+                        dropped_ids.append(parent.parent_chunk_id)
+                        continue
                     parent.content = sanitized_content
                     safe_parents.append(parent)
             else:

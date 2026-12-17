@@ -447,12 +447,6 @@ document.addEventListener("DOMContentLoaded", () => {
       evidenceList.appendChild(ledgerCard);
     }
     supportingSources.forEach((item, idx) => {
-      if (idx > 0) {
-        const divLine = document.createElement("div");
-        divLine.className = "evidence-divider";
-        evidenceList.appendChild(divLine);
-      }
-
       const card = document.createElement("div");
       card.className = "evidence-item";
       card.id = `evidence-card-${item.source_index || idx + 1}`;

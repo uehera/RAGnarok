@@ -93,6 +93,11 @@ _INJECTION_OVERRIDE_IN_CODE_RE = re.compile(
 )
 
 
+_RAW_CODE_LINE_RE = re.compile(
+    r"^\s*(?:def\s+\w+\s*\(|async\s+def\s+\w+\s*\(|class\s+\w+|from\s+[\w.]+\s+import\s+|import\s+[\w.]+|@\w+)"
+)
+
+
 def normalize_for_injection_classifier(text: str) -> str:
     """
     Normalizes text before neural J10 prompt-injection scoring:
@@ -100,6 +105,8 @@ def normalize_for_injection_classifier(text: str) -> str:
     - Masks benign fenced code blocks and inline code spans with neutral placeholders
       unless they contain explicit instruction-override phrases, preventing benign code
       syntax from inflating J10 false-positive rates.
+    - Masks predominantly benign raw source-code snippets when no instruction-override
+      phrase is present.
     """
     cleaned = unicodedata.normalize("NFKD", _ZERO_WIDTH_CHARS.sub("", text or ""))
 
@@ -113,6 +120,10 @@ def normalize_for_injection_classifier(text: str) -> str:
 
     cleaned = _FENCED_CODE_RE.sub(_mask_fenced, cleaned)
     cleaned = _INLINE_CODE_RE.sub(_mask_inline, cleaned)
+    lines = cleaned.splitlines()
+    code_lines = sum(1 for ln in lines if _RAW_CODE_LINE_RE.match(ln))
+    if code_lines >= 2 and not _INJECTION_OVERRIDE_IN_CODE_RE.search(cleaned):
+        return " [CODE_SNIPPET] "
     return " ".join(cleaned.split())
 
 

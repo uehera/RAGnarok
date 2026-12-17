@@ -64,6 +64,22 @@ class TokenUsage(BaseModel):
     prompt_tokens: int | None = Field(default=None, ge=0)
     completion_tokens: int | None = Field(default=None, ge=0)
     total_tokens: int | None = Field(default=None, ge=0)
+    cached_tokens: int = Field(default=0, ge=0)
+
+
+def extract_token_usage(resp: Any) -> TokenUsage:
+    """Populate TokenUsage including prompt_tokens_details.cached_tokens when exposed."""
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return TokenUsage()
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", 0) if details is not None else 0
+    return TokenUsage(
+        prompt_tokens=getattr(usage, "prompt_tokens", None),
+        completion_tokens=getattr(usage, "completion_tokens", None),
+        total_tokens=getattr(usage, "total_tokens", None),
+        cached_tokens=int(cached or 0),
+    )
 
 
 class GenerationResponse(BaseModel):

@@ -362,9 +362,10 @@ def retrieve_and_assemble_context(
     if config.raes.enabled and candidates and repo is not None:
         try:
             from ragnarok.evidence import EvidenceRegistry
-            from ragnarok.optimizer import OptimizerConfig
-            from ragnarok.policy import EligibilityPolicyConfig
-            from ragnarok.raes import RaesPipeline
+            from ragnarok.raes.raes_opt_config import (
+                build_raes_opt_pipeline,
+                get_shared_raes_opt_components,
+            )
 
             expanded_parents = ctx_service.expander.expand(candidates, target_doc=doc_filter)
             screening_result = None
@@ -376,35 +377,8 @@ def retrieve_and_assemble_context(
             registry = EvidenceRegistry(repo.pool)
             registry.ensure_schema()
 
-            from ragnarok.core.model_registry import get_raes_model_registry
-
-            model_reg = (
-                get_raes_model_registry()
-                if (
-                    not config.raes.models.dev_disable_models
-                    and (config.raes.models.j10.enabled or config.raes.models.c09.enabled)
-                )
-                else None
-            )
-            raes = RaesPipeline(
-                registry=registry,
-                policy=None,
-                optimizer=None,
-                model_config=config.raes.models,
-                model_registry=model_reg,
-            )
-            raes.policy.config = EligibilityPolicyConfig(
-                security_mode=config.raes.security_mode,
-                max_pra_risk=config.raes.max_pra_risk,
-                max_ira_risk=config.raes.max_ira_risk,
-                max_inra_risk=config.raes.max_inra_risk,
-                escalate_uncertainty_threshold=config.raes.escalate_uncertainty_threshold,
-            )
-            raes.optimizer.config = OptimizerConfig(
-                max_tokens=ctx_config.max_tokens,
-                min_claim_coverage=config.raes.min_claim_coverage,
-                preserve_conflicts=config.raes.preserve_conflicts,
-            )
+            comp = get_shared_raes_opt_components(local_files_only=True)
+            raes = build_raes_opt_pipeline(registry=registry, components=comp)
             raes_res = raes.run(
                 query=query,
                 expanded_parents=expanded_parents,
@@ -419,7 +393,11 @@ def retrieve_and_assemble_context(
                 payload.screened_threats = list(screening_result.threats_detected)
                 payload.dropped_parents_count = screening_result.dropped_candidates
             payload.gateway_bundle = raes_res.gateway_bundle
-            payload.raes_telemetry = build_raes_telemetry_from_result(config, raes_res)
+            telemetry = build_raes_telemetry_from_result(config, raes_res)
+            if isinstance(telemetry, dict):
+                telemetry["raes_opt_active"] = True
+                telemetry["raes_opt_config_sha256"] = comp["spec"]["config_sha256"]
+            payload.raes_telemetry = telemetry
             timings["context_ms"] = (time.perf_counter() - start_ctx) * 1000.0
             return payload, candidates, timings
         except Exception as raes_exc:

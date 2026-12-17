@@ -226,14 +226,17 @@ class InputGuard:
         """Evaluates query safety using local DeBERTa prompt injection classifier."""
         from ragnarok.guardrails.deberta_classifiers import DebertaPromptInjectionClassifier
 
-        classifier = self.deberta_classifier
-        if classifier is None:
-            classifier = DebertaPromptInjectionClassifier(
-                model_name=self.config.prompt_injection_model
-            )
-            self.deberta_classifier = classifier
+        try:
+            classifier = self.deberta_classifier
+            if classifier is None:
+                classifier = DebertaPromptInjectionClassifier(
+                    model_name=self.config.prompt_injection_model
+                )
+                self.deberta_classifier = classifier
 
-        score = classifier.predict_injection_score(query)
+            score = classifier.predict_injection_score(query)
+        except Exception as exc:
+            return self._tier2_error_decision(f"DeBERTa classifier error: {exc}")
         if score >= self.config.injection_threshold:
             logger.warning(
                 "DeBERTa Guard: Semantic prompt injection detected",

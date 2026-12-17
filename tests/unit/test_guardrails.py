@@ -265,6 +265,14 @@ def test_output_clean_text_no_false_positives() -> None:
     assert len(types) == 0
 
 
+def test_output_tilde_separated_phone_redaction() -> None:
+    """Verifies that international/labeled phones with markdown strikethrough tildes are redacted."""
+    sample = "Contact (+91 ~~-~~ 8310490313) or Phone: +91~~-~~8310490313."
+    redacted, types = scan_and_redact_secrets(sample)
+    assert redacted == "Contact ([REDACTED PHONE_NUMBER]) or Phone: [REDACTED PHONE_NUMBER]."
+    assert "PHONE_NUMBER" in types
+
+
 # ==============================================================================
 # 4. Output Guard Layer 2: Grounding Verification Tests
 # ==============================================================================

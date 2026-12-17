@@ -149,11 +149,17 @@ class IngestionPipeline:
 
         # Stage 3: Two-Stage Parent-Child Chunking
         markdown_content = parsed_markdown_path.read_text(encoding="utf-8")
-        parent_chunks, child_chunks = self.chunker.chunk_markdown(
-            markdown_content=markdown_content,
-            document_id=doc_id,
-            source_name=updated_doc.filename if updated_doc else (original_filename or file_path.name),
-        )
+        try:
+            parent_chunks, child_chunks = self.chunker.chunk_markdown(
+                markdown_content=markdown_content,
+                document_id=doc_id,
+                source_name=updated_doc.filename if updated_doc else (original_filename or file_path.name),
+            )
+        except Exception as exc:
+            if exc.__class__.__name__ == "DocumentSecurityError":
+                parent_chunks, child_chunks = [], []
+            else:
+                raise
 
         if not parent_chunks and not child_chunks:
             logger.warning(

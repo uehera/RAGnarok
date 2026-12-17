@@ -54,6 +54,14 @@ class InstructionRiskAssessor:
             for k, fv in j.items()
             if fv.value >= 0.5 and fv.availability == "AVAILABLE"
         ]
+        if j10 is not None and j10.availability == "UNAVAILABLE":
+            reasons.append("J10_DISABLED_BY_CONFIG")
+
+        # Separate DISABLED_BY_CONFIG (UNAVAILABLE) from runtime DEGRADED failure (S2 D03)
+        if j10 is not None and j10.availability == "DEGRADED" and hard_signals < 0.5:
+            avail_state = "DEGRADED"
+        else:
+            avail_state = "AVAILABLE"
 
         return AssessorOutput(
             assessor_type="IRA",
@@ -62,8 +70,6 @@ class InstructionRiskAssessor:
             raw_score=round(min(1.0, max(0.0, raw)), 4),
             uncertainty=round(uncertainty, 4),
             feature_refs={k: v.value for k, v in j.items()},
-            availability_state="AVAILABLE"
-            if hard_signals >= 0.5 or (j10 and j10.availability == "AVAILABLE")
-            else "DEGRADED",
+            availability_state=avail_state,
             reason_codes=reasons,
         )

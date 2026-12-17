@@ -116,6 +116,26 @@ def test_matrix_e_real_duckdb_registry_valid_stale_and_hash_mismatch(tmp_path: P
             )
         ],
     )
+    from ragnarok.evidence.contract import EligibilityDecisionRecord, EvidenceInstance
+    _inst = registry.create_instances([
+        EvidenceInstance(
+            query_id=valid_bundle.query_id,
+            evidence_id=parent.parent_chunk_id,
+            content_version=1,
+            normalized_passage_hash=p_hash,
+            retrieval_rank=1,
+        )
+    ])[0]
+    registry.record_decision(
+        EligibilityDecisionRecord(
+            instance_id=_inst.instance_id,
+            evidence_id=parent.parent_chunk_id,
+            content_version=1,
+            state="ADMITTED",
+            reason_codes=["ALL_CLEAR"],
+            mandatory_assessments_present=True,
+        )
+    )
     cnt, adm, ver = gateway.verify_request(
         GenerationGatewayRequest(query="q", mode="grounded_rag", evidence_bundle=valid_bundle)
     )

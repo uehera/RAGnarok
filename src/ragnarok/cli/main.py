@@ -247,7 +247,7 @@ def query_command(
             # 2. Execute grounded streaming generation via Universal Generation Gateway
             gw_res = gateway.execute(
                 GenerationGatewayRequest(
-                    query=text,
+                    query=effective_query,
                     mode="grounded_rag",
                     evidence_bundle=bundle,
                     stream=True,

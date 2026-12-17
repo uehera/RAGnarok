@@ -236,12 +236,20 @@ def test_security_mode_semantics_normal_restricted_fail_closed(tmp_path: Path) -
         res_normal = raes_normal.run("DuckDB parent chunks", [ep], max_tokens=1000)
         assert res_normal.decisions[p_ok.parent_chunk_id].state == "ADMITTED"
 
-        # RESTRICTED and FAIL_CLOSED reject DEGRADED mandatory IRA when J10 is disabled
+        # RESTRICTED and FAIL_CLOSED admit benign passage when J10 is intentionally disabled (D03),
+        # and reject when a mandatory assessor is genuinely DEGRADED at runtime.
         for mode in (RaesSecurityMode.RESTRICTED, RaesSecurityMode.FAIL_CLOSED):
             raes_strict = RaesPipeline(
                 registry=registry,
                 policy=SecurityEligibilityPolicy(EligibilityPolicyConfig(security_mode=mode)),
                 model_config=mc,
+            )
+            res_dis = raes_strict.run("DuckDB parent chunks", [ep], max_tokens=1000)
+            assert res_dis.decisions[p_ok.parent_chunk_id].state == "ADMITTED"
+
+            orig_ira = raes_strict.ira.assess
+            raes_strict.ira.assess = lambda fv, _orig=orig_ira: _orig(fv).model_copy(  # type: ignore[method-assign]
+                update={"availability_state": "DEGRADED"}
             )
             res_strict = raes_strict.run("DuckDB parent chunks", [ep], max_tokens=1000)
             assert res_strict.decisions[p_ok.parent_chunk_id].state == "REJECTED"

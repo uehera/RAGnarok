@@ -101,8 +101,38 @@ def scan_and_defang_document(
                     detected.append(tag_label)
                 for m in matches:
                     threat_excerpts.append(m.group(0)[:120])
-                if action == "sanitize" and origin == "Direct Text":
-                    sanitized = pattern.sub(f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized)
+                if action == "sanitize":
+                    if origin == "Direct Text":
+                        sanitized = pattern.sub(f"[DEFANGED INJECTION DIRECTIVE: {tag}]", sanitized)
+                    else:
+                        import base64 as _b64
+                        import re as _re
+
+                        # Strip invisible/zero-width obfuscation and re-apply pattern
+                        cleaned_zw = _re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]", "", sanitized)
+                        cleaned_zw = pattern.sub(f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {tag} ({origin})]", cleaned_zw)
+                        # Redact base64/URL-encoded tokens whose decoded content triggers the pattern
+                        def _redact_encoded(
+                            tok_match: _re.Match[str],
+                            _pat: object = pattern,
+                            _tag: str = tag,
+                            _origin: str = origin,
+                        ) -> str:
+                            tok = tok_match.group(0)
+                            try:
+                                dec = _b64.b64decode(tok + "=" * (-len(tok) % 4)).decode("utf-8", errors="ignore")
+                                if _pat.search(dec):  # type: ignore[attr-defined]
+                                    return f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {_tag} ({_origin})]"
+                            except Exception:
+                                pass
+                            return tok
+
+                        cleaned_zw = _re.sub(r"[A-Za-z0-9+/=]{16,}", _redact_encoded, cleaned_zw)
+                        if cleaned_zw == sanitized:
+                            cleaned_zw = f"[DEFANGED OBFUSCATED INJECTION DIRECTIVE: {tag} ({origin})]\n" + _re.sub(
+                                r"%[0-9A-Fa-f]{2}", "", cleaned_zw
+                            )
+                        sanitized = cleaned_zw
 
     is_safe = len(detected) == 0
 

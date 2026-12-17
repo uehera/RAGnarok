@@ -166,15 +166,22 @@ class AnswerGenerator:
         )
         active_guard_cfg = self.guardrails_config
         try:
-            if active_guard_cfg is None:
-                from ragnarok.core.config import load_config
+            injected_guard = getattr(self, "output_guard", None)
+            if injected_guard is not None:
+                output_guard_decision = injected_guard.validate(
+                    text=raw_text,
+                    context=context_str,
+                )
+            else:
+                if active_guard_cfg is None:
+                    from ragnarok.core.config import load_config
 
-                active_guard_cfg = load_config().guardrails
-            guard_service = GuardrailsService(config=active_guard_cfg)
-            output_guard_decision = guard_service.validate_output(
-                text=raw_text,
-                context=context_str,
-            )
+                    active_guard_cfg = load_config().guardrails
+                guard_service = GuardrailsService(config=active_guard_cfg)
+                output_guard_decision = guard_service.validate_output(
+                    text=raw_text,
+                    context=context_str,
+                )
             sanitized_text = output_guard_decision.redacted_text
         except Exception as exc:
             if active_guard_cfg is not None and active_guard_cfg.fail_closed:

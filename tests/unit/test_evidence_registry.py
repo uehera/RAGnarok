@@ -167,6 +167,26 @@ def test_evidence_registry_versioning_decisions_and_tamper_detection(tmp_path: P
         )
         bundle = gateway.build_bundle_from_context(payload)
         bundle.raes_verified = True
+        from ragnarok.evidence.registry import compute_normalized_passage_hash
+        inst = registry.create_instances([
+            EvidenceInstance(
+                query_id=bundle.query_id,
+                evidence_id=parent.parent_chunk_id,
+                content_version=1,
+                normalized_passage_hash=compute_normalized_passage_hash(parent.content),
+                retrieval_rank=1,
+            )
+        ])[0]
+        registry.record_decision(
+            EligibilityDecisionRecord(
+                instance_id=inst.instance_id,
+                evidence_id=parent.parent_chunk_id,
+                content_version=1,
+                state="ADMITTED",
+                reason_codes=["ALL_CLEAR"],
+                mandatory_assessments_present=True,
+            )
+        )
         req = GenerationGatewayRequest(
             query="What is the policy?", mode="grounded_rag", evidence_bundle=bundle
         )
