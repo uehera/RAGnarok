@@ -33,8 +33,10 @@ RAGnarok exposes a typed **FastAPI** service (`src/ragnarok/api/app.py`, `src/ra
 | `POST /api/ingest/batch` | `files: list[UploadFile]` (`multipart/form-data`) | JSON (`processed`, `indexed_chunks`, `results`) | Bounded multi-file upload with single batch reindex and temporary upload cleanup. |
 | `POST /api/reindex` | — | JSON (`status`, `indexed_chunks`) | Rebuilds BM25s and TurboVec indexes directly from DuckDB child chunks. |
 | `GET /api/quarantine` | — | `list[dict]` | Lists forensic quarantine JSON sidecars from `data/quarantine/` sorted newest first. |
-| `GET /api/benchmarks` | — | JSON scorecard | Returns cached deterministic RAGAS metrics plus SciFact, RGB, BIPIA, NFCorpus, MultiHop-RAG, and Phase 6 scorecard payloads. |
-| `GET /api/benchmarks/report` | — | `text/markdown` download | Serves evaluation report or dynamically renders a Markdown Phase 6 verification summary. |
+| `GET /api/metrics` | — | JSON telemetry | Returns live process operational telemetry, RAES-OPT readiness (`config_sha256`), DuckDB corpus health, stage latency distributions (`None`/`N/A` when unobserved), and canonical metric catalog. |
+| `GET /api/metrics/report` | — | `text/markdown` download | Generates and downloads a factual Markdown operational telemetry report from live runtime state. |
+| `GET /api/benchmarks` | — | JSON telemetry (deprecated) | Deprecated compatibility alias for `/api/metrics` (zero fabricated or historical benchmark data). |
+| `GET /api/benchmarks/report` | — | `text/markdown` download | Deprecated compatibility alias for `/api/metrics/report`. |
 
 ---
 
@@ -78,4 +80,4 @@ flowchart LR
 ```
 
 - **Sanitized Error Responses:** `RaesEnforcementError` and `GatewaySecurityViolation` pass through `sanitize_error_code_and_message()` so internal stack traces or database paths are never leaked to API clients.
-- **Benchmark Caching:** `_cached_ragas_eval()` caches deterministic RAGAS evaluation via `@functools.lru_cache(maxsize=1)` so repeated `GET /api/benchmarks` and `GET /api/benchmarks/report` calls avoid redundant recomputation.
+- **Process-Local Operational Telemetry:** `OperationalMetricsStore` (`src/ragnarok/core/telemetry.py`) records thread-safe runtime counts, RAES-OPT decisions, gateway verification outcomes, and stage latency percentiles (`p50`/`p95`/`mean`, returning `None` when unobserved).

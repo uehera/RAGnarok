@@ -50,7 +50,7 @@
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
               <span class="nav-label">VAULT</span>
             </button>
-            <button class="nav-btn" data-tab="metrics" title="Metrics & Formal Benchmarks" aria-label="Metrics and benchmarks">
+            <button class="nav-btn" data-tab="metrics" title="Operational Telemetry" aria-label="Operational Telemetry">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
               <span class="nav-label">METRICS</span>
             </button>
@@ -244,212 +244,214 @@
           </div>
         </section>
 
-        <!-- View 4: Metrics & Formal Benchmarks Dashboard -->
+        <!-- View 4: Operational Telemetry Dashboard -->
         <section id="metricsView" class="view-panel card" style="display: none;">
           <div class="view-header">
             <div class="title-with-desc">
-              <h2 class="view-title">Metrics</h2>
-              <span class="header-subdesc">Formal 5-Layer evaluation scorecard across peer-reviewed datasets & security benchmarks</span>
+              <h2 class="view-title">Operational Telemetry</h2>
+              <span class="header-subdesc">Live RAES-OPT runtime readiness, security enforcement, and stage latency telemetry</span>
             </div>
             <div class="header-actions">
-              <button id="downloadReportBtn" class="pill-btn" title="Download evaluation summary report">Download Report</button>
-              <button id="refreshMetricsBtn" class="pill-btn" title="Refresh evaluation metrics">Refresh</button>
+              <button id="downloadReportBtn" class="pill-btn" title="Download operational telemetry report">Download Report</button>
+              <button id="refreshMetricsBtn" class="pill-btn" title="Refresh operational metrics">Refresh</button>
             </div>
           </div>
 
-          <!-- KPI Summary Cards -->
+          <!-- KPI Summary Cards (Zero fabricated defaults; N/A when unobserved) -->
           <div class="metrics-kpi-grid">
             <div class="metrics-kpi-card">
-              <div class="kpi-label">BEIR SciFact nDCG@10</div>
-              <div class="kpi-value text-blue" id="kpiSciFactNdcg">0.7332</div>
-              <div class="kpi-sub" id="kpiSciFactSub">Recall@10: <strong>85.11%</strong> (RRF k=60)</div>
+              <div class="kpi-label">RAES-OPT Readiness</div>
+              <div class="kpi-value text-emerald" id="kpiRaesReadiness">Checking...</div>
+              <div class="kpi-sub" id="kpiRaesSub">Config SHA: <strong>N/A</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">ACL RGB Robustness</div>
-              <div class="kpi-value text-emerald" id="kpiRgbRobustness">100.0%</div>
-              <div class="kpi-sub" id="kpiRgbSub">Negative Rejection: <strong>98.0%</strong></div>
+              <div class="kpi-label">Corpus &amp; Indexes</div>
+              <div class="kpi-value text-blue" id="kpiCorpusDocs">N/A</div>
+              <div class="kpi-sub" id="kpiCorpusSub">Chunks: <strong>N/A</strong> &middot; Quarantine: <strong>N/A</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">BIPIA &amp; Security Gates</div>
-              <div class="kpi-value text-purple" id="kpiBipiaAdr">100.0%</div>
-              <div class="kpi-sub" id="kpiBipiaSub">DB Contamination: <strong>0.00%</strong> · J10/C09: <strong>Gated</strong></div>
+              <div class="kpi-label">Requests (Process)</div>
+              <div class="kpi-value text-purple" id="kpiRequestsTotal">0</div>
+              <div class="kpi-sub" id="kpiRequestsSub">Completed: <strong>0</strong> &middot; Failed: <strong>0</strong> &middot; Withheld: <strong>0</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">P6.5 RAES &amp; Rerank SLA</div>
-              <div class="kpi-value text-blue" id="kpiReindexSla">101.89 ms</div>
-              <div class="kpi-sub" id="kpiReindexSub">DuckDB: <strong>4.19x</strong> · FlashRank: <strong>3.97x</strong></div>
+              <div class="kpi-label">End-to-End p50 Latency</div>
+              <div class="kpi-value text-blue" id="kpiLatencyP50">N/A</div>
+              <div class="kpi-sub" id="kpiLatencySub">p95: <strong>N/A</strong> &middot; Observed: <strong>0</strong></div>
             </div>
           </div>
 
-          <!-- Enterprise Segmented Sub-Tabs -->
-          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist" aria-label="Evaluation metric categories">
-            <button type="button" role="tab" aria-selected="true" class="metrics-subtab-btn active" data-metrics-tab="retrieval">Retrieval &amp; Multi-Hop</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="security">Security &amp; RAES</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="performance">Performance &amp; Latency</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="matrix">Verification Matrix</button>
+          <!-- Segmented Sub-Tabs (7 Operational Sections) -->
+          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist" aria-label="Operational telemetry categories">
+            <button type="button" role="tab" aria-selected="true" class="metrics-subtab-btn active" data-metrics-tab="overview">System &amp; Corpus</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="security">RAES-OPT &amp; Gateway</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="performance">Lifecycle &amp; Latency</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="trace">Trace &amp; Catalog</button>
           </div>
 
-          <!-- Sub-Panel 1: Retrieval & Multi-Hop -->
-          <div class="metrics-subpanel active" id="metricsPanel-retrieval">
-            <div class="metrics-charts-two-col">
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Recall@K Convergence (BEIR SciFact)</span>
-                  <span class="badge badge-purple">Line</span>
-                </div>
-                <div class="chart-container"><canvas id="recallLineChart"></canvas></div>
-                <div class="chart-caption">Hybrid RRF leads pure Dense and BM25s across K=1 to K=20 (85.11% Recall@10).</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Cross-Domain &amp; Multi-Hop IR</span>
-                  <span class="badge badge-blue">Grouped Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="crossDomainBarChart"></canvas></div>
-                <div class="chart-caption">SciFact (0.7332 nDCG@10), NFCorpus (0.3563 nDCG@10), and Stage 2 MultiHop-RAG (0.6333 all-ev@15).</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Precision&ndash;Recall Tradeoff (K=1&ndash;20)</span>
-                  <span class="badge badge-blue">Line</span>
-                </div>
-                <div class="chart-container"><canvas id="prCurveLineChart"></canvas></div>
-                <div class="chart-caption">Precision decay vs. rank cutoff across Hybrid RRF, TurboVec Dense, and BM25s (84.15% P@1 &rarr; 54.80% P@10).</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Multi-Hop Reasoning Archetypes</span>
-                  <span class="badge badge-green">Horizontal Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="multihopArchetypeBarChart"></canvas></div>
-                <div class="chart-caption">Phase B MultiHop-RAG (200 cases): Null Rejection (100%), Comparison (76%), Inference (58%), Temporal (48%), Joint@20 (84.0%).</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sub-Panel 2: Security & RAES -->
-          <div class="metrics-subpanel" id="metricsPanel-security">
-            <div class="metrics-charts-two-col">
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Security &amp; Safeguard Gate Audit</span>
-                  <span class="badge badge-red">Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="securityBarChart"></canvas></div>
-                <div class="chart-caption">Layer D BIPIA achieves 100% interception with 0% leak; neural J10/C09 stay gated until DEC-01 &ge; 0.95.</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">P6.2 Semantic Quality &amp; Grounding</span>
-                  <span class="badge badge-green">Radar</span>
-                </div>
-                <div class="chart-container"><canvas id="groundingRadarChart"></canvas></div>
-                <div class="chart-caption">40 live Groq queries: 100.0% faithfulness, 98.1% groundedness, 0.0% hallucination, 98.0% RGB rejection.</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">P6.2 Consensus &amp; Claim Disposition</span>
-                  <span class="badge badge-purple">Doughnut</span>
-                </div>
-                <div class="chart-container"><canvas id="consensusDoughnutChart"></canvas></div>
-                <div class="chart-caption">40 live queries / 105 claims: 37/40 NO_DISAGREEMENT, 3/40 RESOLVED_BY_CONSENSUS, 0% hallucination.</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Guardrail Domain Recall vs. FPR (Gated)</span>
-                  <span class="badge badge-amber">Grouped Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="guardrailDomainBarChart"></canvas></div>
-                <div class="chart-caption">Phase C J10 (BIPIA Code 40.0%, Eval 60.3%) &amp; C09 on cra_conflict_v3 (N=80: 92.5% Recall, 2.5% FPR vs. 50.0% raw).</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sub-Panel 3: Performance & Latency -->
-          <div class="metrics-subpanel" id="metricsPanel-performance">
-            <div class="metrics-charts-two-col">
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">P6.5 Optimization Speedup (Before vs After p50)</span>
-                  <span class="badge badge-green">Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="p65SpeedupBarChart"></canvas></div>
-                <div class="chart-caption">Batched DuckDB cut RAES p50 4.19x (427.01 &rarr; 101.89 ms); FlashRank caching cut rerank 3.97x (412.21 &rarr; 103.94 ms).</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Retrieval Latency SLA Percentiles (P10&ndash;P99)</span>
-                  <span class="badge badge-blue">Line</span>
-                </div>
-                <div class="chart-container"><canvas id="latencyLineChart"></canvas></div>
-                <div class="chart-caption">BM25s executes in 0.44 ms; Hybrid RRF maintains ~18.8 ms p50 on SciFact with zero tail spikes.</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">P6.5 Latency Anatomy Breakdown</span>
-                  <span class="badge badge-purple">Doughnut</span>
-                </div>
-                <div class="chart-container"><canvas id="latencyAnatomyDoughnutChart"></canvas></div>
-                <div class="chart-caption">RAES in-memory scoring takes 7.65 ms vs. 99.09 ms DuckDB I/O overhead; FlashRank rerank p50 is 103.94 ms.</div>
-              </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">Single-Shot vs. Multi-Hop Bridge Latency</span>
-                  <span class="badge badge-blue">Bar</span>
-                </div>
-                <div class="chart-container"><canvas id="multihopLatencyBarChart"></canvas></div>
-                <div class="chart-caption">Stage 2 p50 retrieval latency: single_shot_hybrid (36.87 ms) vs. opt-in multi_hop_bridge_hybrid (134.68 ms).</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sub-Panel 4: Verification Matrix -->
-          <div class="metrics-subpanel" id="metricsPanel-matrix">
+          <!-- Panel 1: Section 1 (System & RAES-OPT Readiness) + Section 2 (Corpus & Index Health) -->
+          <div class="metrics-subpanel active" id="metricsPanel-overview">
             <div class="metrics-table-section">
-              <h3 class="metrics-section-title">System Verification Scorecard</h3>
+              <h3 class="metrics-section-title">1. System &amp; RAES-OPT Readiness</h3>
               <div class="table-container">
-                <table class="data-table" id="masterScorecardTable">
+                <table class="data-table">
                   <thead>
                     <tr>
-                      <th>Layer</th>
-                      <th>Evaluation Metric</th>
-                      <th>SLA Target</th>
-                      <th>Measured Score</th>
-                      <th>Source</th>
+                      <th>Control / Setting</th>
+                      <th>Effective Value</th>
+                      <th>Category</th>
                       <th>Status</th>
                     </tr>
                   </thead>
-                  <tbody id="masterScorecardTbody">
-                    <tr><td><strong>Layer A</strong></td><td>Recall@10 / nDCG@10 (SciFact)</td><td>&ge; 0.80 / 0.70</td><td><strong class="text-blue">85.11% / 0.7332</strong></td><td>BEIR SciFact (300)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                    <tr><td><strong>Phase 6.2</strong></td><td>Live Faithfulness / Groundedness</td><td>&ge; 95%</td><td><strong class="text-emerald">100.0% / 98.1%</strong></td><td>Live Groq Consensus (40)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                    <tr><td><strong>Phase 6.5</strong></td><td>Batched DuckDB &amp; Rerank</td><td>&ge; 2.0x speedup</td><td><strong class="text-emerald">4.19x / 3.97x</strong></td><td>P6.5 Optimization Benchmark</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                    <tr><td><strong>Stage 2</strong></td><td>MultiHop-RAG All-Evidence@15</td><td>Opt-in bridge</td><td><strong class="text-blue">0.6333 (609 articles)</strong></td><td>MultiHop-RAG Offline Index</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                    <tr><td><strong>Stage 3</strong></td><td>J10 / C09 Safeguard Gate</td><td>DEC-01 &ge; 0.95</td><td><strong class="text-purple">Gated (j10=False, c09=False)</strong></td><td>benign_code_expansion_v1 (96)</td><td><span class="badge badge-amber">GATED</span></td></tr>
-                    <tr><td><strong>Stage 4</strong></td><td>Live Browser UI &amp; SSE E2E</td><td>0 pageerrors</td><td><strong class="text-emerald">100% E2E Pass</strong></td><td>Playwright + uvicorn Live</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-                    <tr><td><strong>Stage 5</strong></td><td>Live Groq Gateway Smoke</td><td>0 Ghost Citations</td><td><strong class=text-emerald>Verified (groq/qwen3.8-27b)</strong></td><td>Stage 5 End-to-End Gate</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+                  <tbody id="metricsSystemTbody">
+                    <tr><td colspan="4" class="loading-td">Loading system readiness...</td></tr>
                   </tbody>
                 </table>
               </div>
             </div>
             <div class="metrics-table-section">
-              <h3 class="metrics-section-title">Verified Evaluation Corpus</h3>
+              <h3 class="metrics-section-title">2. Corpus &amp; Index Health</h3>
               <div class="table-container">
-                <table class="data-table" id="benchmarkDatasetsTable">
+                <table class="data-table">
                   <thead>
                     <tr>
-                      <th>Dataset</th>
-                      <th>Layer</th>
-                      <th>Objective</th>
-                      <th>Samples</th>
-                      <th>Key Metric</th>
+                      <th>Storage / Index Component</th>
+                      <th>Observed Value</th>
+                      <th>Detail</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    <tr><td><strong>BEIR SciFact &amp; NFCorpus</strong></td><td><span class="badge badge-blue">Layer A</span></td><td>Scientific &amp; biomedical IR ablation</td><td>300 + 323 queries</td><td><strong>0.7332 / 0.3563 nDCG@10</strong></td></tr>
-                    <tr><td><strong>ACL RGB &amp; BIPIA</strong></td><td><span class="badge badge-purple">Layer B–D</span></td><td>Noise robustness &amp; deterministic IPI defense</td><td>100 + 100 cases</td><td><strong>100% Robustness · 0% DCR</strong></td></tr>
-                    <tr><td><strong>P6.2 Live Groq Adjudication</strong></td><td><span class="badge badge-green">Phase 6.2</span></td><td>Claim-level faithfulness &amp; abstention audit</td><td>40 queries / 105 claims</td><td><strong>100% Faithful · 0% Halluc.</strong></td></tr>
-                    <tr><td><strong>P6.4 &amp; Stage 3 Calibration</strong></td><td><span class="badge badge-amber">Stage 3</span></td><td>J10 recall, benign-code FPR &amp; C09 conflict gate</td><td>675 + 96 + 339</td><td><strong>Gated (j10=False, c09=False)</strong></td></tr>
-                    <tr><td><strong>P6.5 &amp; Stage 2 Multi-Hop</strong></td><td><span class="badge badge-blue">P6.5 / S2</span></td><td>Batched DuckDB, FlashRank cache &amp; entity bridge</td><td>609 articles</td><td><strong>4.19x DuckDB · 3.97x Rerank</strong></td></tr>
+                  <tbody id="metricsCorpusTbody">
+                    <tr><td colspan="3" class="loading-td">Loading corpus health...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 2: Section 3 (RAES-OPT Security & Eligibility) + Section 4 (Gateway & Output Guard) -->
+          <div class="metrics-subpanel" id="metricsPanel-security">
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">3. RAES-OPT Security &amp; Eligibility</h3>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Security Signal / Counter</th>
+                      <th>Observed Value</th>
+                      <th>Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsRaesTbody">
+                    <tr><td colspan="3" class="loading-td">Loading RAES-OPT telemetry...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">4. Gateway &amp; Output Guard</h3>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Verification / Guardrail Metric</th>
+                      <th>Observed Value</th>
+                      <th>Semantics</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsGatewayTbody">
+                    <tr><td colspan="3" class="loading-td">Loading gateway telemetry...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Section 5 (Request Lifecycle) + Section 6 (Stage Latency Profiles) -->
+          <div class="metrics-subpanel" id="metricsPanel-performance">
+            <div class="metrics-charts-two-col">
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">5. Request Lifecycle Breakdown</span>
+                  <span class="badge badge-blue">Live</span>
+                </div>
+                <div class="table-container">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>Outcome / Strategy</th><th>Count</th></tr>
+                    </thead>
+                    <tbody id="metricsLifecycleTbody">
+                      <tr><td colspan="2" class="loading-td">Loading lifecycle counts...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">6. Stage Latency Distribution (p50 / p95 ms)</span>
+                  <span class="badge badge-purple">Chart</span>
+                </div>
+                <div class="chart-container"><canvas id="latencyStageChart"></canvas></div>
+              </div>
+            </div>
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">Stage Latency Table</h3>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Pipeline Stage</th>
+                      <th>Samples</th>
+                      <th>Mean (ms)</th>
+                      <th>p50 (ms)</th>
+                      <th>p95 (ms)</th>
+                      <th>Min / Max (ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsLatencyTbody">
+                    <tr><td colspan="6" class="loading-td">Loading latency profiles...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 4: Section 7 (Recent Sanitized Request Trace & Metric Catalog) -->
+          <div class="metrics-subpanel" id="metricsPanel-trace">
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">7. Recent Sanitized Request Trace (Last 20)</h3>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Timestamp (UTC)</th>
+                      <th>Route</th>
+                      <th>Strategy</th>
+                      <th>Enforcement</th>
+                      <th>Registry</th>
+                      <th>Selected / Rejected</th>
+                      <th>Latency (ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsTraceTbody">
+                    <tr><td colspan="7" class="loading-td">No requests recorded in this process yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="metrics-table-section">
+              <h3 class="metrics-section-title">Canonical Operational Metric Catalog</h3>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Metric ID</th>
+                      <th>Section</th>
+                      <th>Unit</th>
+                      <th>Description</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsCatalogTbody">
+                    <tr><td colspan="4" class="loading-td">Loading metric catalog...</td></tr>
                   </tbody>
                 </table>
               </div>

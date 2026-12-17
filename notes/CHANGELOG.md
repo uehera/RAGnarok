@@ -34,3 +34,10 @@
 - Wired `get_shared_raes_opt_components()` and `build_raes_opt_pipeline(registry=...)` into `src/ragnarok/retrieval/pipeline.py`.
 - Added `check_raes_opt_readiness()` in `src/ragnarok/raes/raes_opt_config.py` and fixed `effective_query` binding in `src/ragnarok/cli/main.py`.
 - Verified end-to-end production integration, fail-closed dependency handling, concurrent query isolation, and fixture equivalence (`48/48` tests passed).
+
+## Phase 5 — Operational Telemetry, Interface Synchronization & Provenance Closure (2026-12-17)
+- Added thread-safe `OperationalMetricsStore` and canonical metric catalog in `src/ragnarok/core/telemetry.py` (`N/A` for unobserved latencies, zero fabricated defaults).
+- Wired live operational telemetry recording into `POST /api/query` and `POST /api/chat/stream`, added `GET /api/metrics` and `GET /api/metrics/report`, and replaced hardcoded Phase 6 benchmark payloads on `/api/benchmarks` with a deprecated compatibility alias.
+- Synchronized `src/ragnarok/api/static/index.html` and `app.js` with the 7-section Operational Telemetry dashboard and refreshed UI screenshots via headless Playwright verification.
+- Implemented SHA-256 manifest verification in `RAGnarok-Research/scripts/reconciliation/reconcile_final_evaluation.py` (`30` files verified against `ORIGINAL_ARTIFACT_MANIFEST.json`).
+- Synchronized `notes/` documentation (`api.md`, `architecture.md`, `development.md`, `CHANGELOG.md`).

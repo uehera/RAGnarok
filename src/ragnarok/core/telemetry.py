@@ -7,6 +7,10 @@ document contents, credentials, internal database paths, or raw exceptions.
 
 from __future__ import annotations
 
+from collections import deque
+from datetime import datetime, timezone
+import math
+import threading
 from typing import TYPE_CHECKING, Any
 
 from ragnarok.core.exceptions import RaesEnforcementError
@@ -216,3 +220,282 @@ def format_raes_audit_summary(telemetry: dict[str, Any] | None) -> str:
     if telemetry.get("snapshot_hash_prefix"):
         parts.append(f"snapshot={telemetry['snapshot_hash_prefix']}")
     return ", ".join(parts)
+
+
+def _compute_latency_stats(samples: list[float]) -> dict[str, float | int | None]:
+    """Compute latency percentiles from observed samples; returns None fields when empty."""
+    if not samples:
+        return {
+            "count": 0,
+            "mean_ms": None,
+            "p50_ms": None,
+            "p95_ms": None,
+            "min_ms": None,
+            "max_ms": None,
+        }
+    ordered = sorted(samples)
+    n = len(ordered)
+    p50_idx = min(n - 1, max(0, math.ceil(0.50 * n) - 1))
+    p95_idx = min(n - 1, max(0, math.ceil(0.95 * n) - 1))
+    return {
+        "count": n,
+        "mean_ms": round(sum(ordered) / n, 2),
+        "p50_ms": round(ordered[p50_idx], 2),
+        "p95_ms": round(ordered[p95_idx], 2),
+        "min_ms": round(ordered[0], 2),
+        "max_ms": round(ordered[-1], 2),
+    }
+
+
+def get_metric_catalog() -> list[dict[str, str]]:
+    """Canonical operational metric catalog for API, CLI, and Metrics UI."""
+    return [
+        {"id": "requests.total", "section": "service_overview", "unit": "count", "description": "Total query/chat requests recorded by this process."},
+        {"id": "requests.completed", "section": "service_overview", "unit": "count", "description": "Requests that completed without unhandled failure."},
+        {"id": "requests.failed", "section": "service_overview", "unit": "count", "description": "Requests blocked or failed during execution."},
+        {"id": "requests.abstained", "section": "service_overview", "unit": "count", "description": "Requests resulting in empty-context or model abstention."},
+        {"id": "requests.withheld", "section": "gateway_guardrails", "unit": "count", "description": "Responses withheld by Output Guard or grounding checks."},
+        {"id": "latency.total_ms", "section": "latency_profiles", "unit": "ms", "description": "End-to-end request latency distribution (p50/p95/mean)."},
+        {"id": "latency.retrieval_ms", "section": "latency_profiles", "unit": "ms", "description": "Hybrid/dense/lexical retrieval stage latency distribution."},
+        {"id": "latency.rerank_ms", "section": "latency_profiles", "unit": "ms", "description": "Cross-encoder reranking stage latency distribution."},
+        {"id": "latency.context_ms", "section": "latency_profiles", "unit": "ms", "description": "Context expansion + RAES-OPT screening/optimization latency."},
+        {"id": "latency.generation_ms", "section": "latency_profiles", "unit": "ms", "description": "Gateway-verified LLM generation latency distribution."},
+        {"id": "raes.enforcement", "section": "raes_security", "unit": "count", "description": "Counts by enforcement_status (RAES_ENFORCED, RAES_DEGRADED, FALLBACK_UNVERIFIED, NON_RAES)."},
+        {"id": "raes.decisions", "section": "raes_security", "unit": "count", "description": "Cumulative evidence decisions (admitted, selected, not_selected, rejected, escalated)."},
+        {"id": "raes.conflicts_preserved", "section": "raes_security", "unit": "count", "description": "Total conflict pairs preserved by the evidence optimizer."},
+        {"id": "gateway.registry_verification", "section": "gateway_guardrails", "unit": "count", "description": "Gateway EvidenceRegistry verification outcomes (VERIFIED, UNVERIFIED, SKIPPED_EMPTY)."},
+        {"id": "guardrails.redactions", "section": "gateway_guardrails", "unit": "count", "description": "Requests where PII/secret redaction or output withholding occurred."},
+    ]
+
+
+class OperationalMetricsStore:
+    """Thread-safe, process-local operational telemetry store with zero fabricated defaults."""
+
+    def __init__(self, *, max_samples: int = 500, max_recent: int = 20) -> None:
+        self._lock = threading.Lock()
+        self._max_samples = max_samples
+        self._max_recent = max_recent
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._started_at_utc = datetime.now(timezone.utc).isoformat()
+            self._last_updated_utc: str | None = None
+            self._requests_total = 0
+            self._requests_completed = 0
+            self._requests_failed = 0
+            self._requests_abstained = 0
+            self._requests_withheld = 0
+            self._requests_fallback = 0
+            self._strategy_counts: dict[str, int] = {}
+            self._enforcement_counts: dict[str, int] = {}
+            self._registry_counts: dict[str, int] = {}
+            self._assessor_degraded_counts: dict[str, int] = {
+                "PRA": 0,
+                "IRA": 0,
+                "InRA": 0,
+                "CRA": 0,
+            }
+            self._admitted_total = 0
+            self._selected_total = 0
+            self._not_selected_total = 0
+            self._rejected_total = 0
+            self._escalated_total = 0
+            self._conflicts_preserved_total = 0
+            self._graph_edges_total = 0
+            self._candidates_retrieved_total = 0
+            self._parents_context_total = 0
+            self._pii_redacted_requests = 0
+            self._ungrounded_requests = 0
+            self._total_ms: deque[float] = deque(maxlen=self._max_samples)
+            self._retrieval_ms: deque[float] = deque(maxlen=self._max_samples)
+            self._rerank_ms: deque[float] = deque(maxlen=self._max_samples)
+            self._context_ms: deque[float] = deque(maxlen=self._max_samples)
+            self._generation_ms: deque[float] = deque(maxlen=self._max_samples)
+            self._recent_events: deque[dict[str, Any]] = deque(maxlen=self._max_recent)
+
+    def record_event(
+        self,
+        *,
+        route: str,
+        strategy: str | None = None,
+        completed: bool = True,
+        failed: bool = False,
+        abstained: bool = False,
+        withheld: bool = False,
+        pii_redacted: bool = False,
+        is_grounded: bool | None = None,
+        candidate_count: int = 0,
+        parent_count: int = 0,
+        timings: dict[str, float] | None = None,
+        total_latency_ms: float | None = None,
+        generation_latency_ms: float | None = None,
+        raes_telemetry: dict[str, Any] | None = None,
+        failure_code: str | None = None,
+    ) -> None:
+        now_utc = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._last_updated_utc = now_utc
+            self._requests_total += 1
+            if completed and not failed:
+                self._requests_completed += 1
+            if failed:
+                self._requests_failed += 1
+            if abstained:
+                self._requests_abstained += 1
+            if withheld:
+                self._requests_withheld += 1
+            if pii_redacted:
+                self._pii_redacted_requests += 1
+            if is_grounded is False:
+                self._ungrounded_requests += 1
+
+            strat_key = (strategy or "unknown").lower()
+            self._strategy_counts[strat_key] = self._strategy_counts.get(strat_key, 0) + 1
+            self._candidates_retrieved_total += max(0, int(candidate_count))
+            self._parents_context_total += max(0, int(parent_count))
+
+            if total_latency_ms is not None and total_latency_ms >= 0:
+                self._total_ms.append(float(total_latency_ms))
+            if generation_latency_ms is not None and generation_latency_ms >= 0:
+                self._generation_ms.append(float(generation_latency_ms))
+            if timings:
+                for key, target in (
+                    ("retrieval_ms", self._retrieval_ms),
+                    ("rerank_ms", self._rerank_ms),
+                    ("context_ms", self._context_ms),
+                ):
+                    val = timings.get(key)
+                    if val is not None and val >= 0:
+                        target.append(float(val))
+
+            enf_status = "UNKNOWN"
+            reg_status = "UNAVAILABLE"
+            sel_cnt: int | None = None
+            rej_cnt: int | None = None
+            if isinstance(raes_telemetry, dict):
+                enf_status = str(raes_telemetry.get("enforcement_status") or "UNKNOWN")
+                self._enforcement_counts[enf_status] = (
+                    self._enforcement_counts.get(enf_status, 0) + 1
+                )
+                reg_status = str(raes_telemetry.get("registry_verification") or "UNAVAILABLE")
+                self._registry_counts[reg_status] = self._registry_counts.get(reg_status, 0) + 1
+                if raes_telemetry.get("fallback_used"):
+                    self._requests_fallback += 1
+
+                admitted = raes_telemetry.get("admitted_count")
+                selected = raes_telemetry.get("selected_count")
+                not_sel = raes_telemetry.get("not_selected_count")
+                rejected = raes_telemetry.get("rejected_count")
+                escalated = raes_telemetry.get("escalated_count")
+                if isinstance(admitted, int):
+                    self._admitted_total += admitted
+                if isinstance(selected, int):
+                    self._selected_total += selected
+                    sel_cnt = selected
+                if isinstance(not_sel, int):
+                    self._not_selected_total += not_sel
+                if isinstance(rejected, int):
+                    self._rejected_total += rejected
+                    rej_cnt = rejected
+                if isinstance(escalated, int):
+                    self._escalated_total += escalated
+
+                statuses = raes_telemetry.get("assessor_statuses")
+                if isinstance(statuses, dict):
+                    for assessor_name, status_val in statuses.items():
+                        if status_val == "DEGRADED":
+                            self._assessor_degraded_counts[assessor_name] = (
+                                self._assessor_degraded_counts.get(assessor_name, 0) + 1
+                            )
+
+                indep = raes_telemetry.get("independent_corroboration")
+                if isinstance(indep, dict):
+                    if isinstance(indep.get("conflicts_preserved"), int):
+                        self._conflicts_preserved_total += indep["conflicts_preserved"]
+                    if isinstance(indep.get("graph_edges"), int):
+                        self._graph_edges_total += indep["graph_edges"]
+
+            self._recent_events.appendleft(
+                {
+                    "timestamp_utc": now_utc,
+                    "route": route,
+                    "strategy": strat_key,
+                    "completed": bool(completed and not failed),
+                    "abstained": bool(abstained),
+                    "withheld": bool(withheld),
+                    "enforcement_status": enf_status,
+                    "registry_verification": reg_status,
+                    "selected_count": sel_cnt,
+                    "rejected_count": rej_cnt,
+                    "total_latency_ms": round(total_latency_ms, 2)
+                    if total_latency_ms is not None
+                    else None,
+                    "failure_code": failure_code,
+                }
+            )
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "started_at_utc": self._started_at_utc,
+                "last_updated_utc": self._last_updated_utc,
+                "requests": {
+                    "total": self._requests_total,
+                    "completed": self._requests_completed,
+                    "failed": self._requests_failed,
+                    "abstained": self._requests_abstained,
+                    "withheld": self._requests_withheld,
+                    "fallback_unverified": self._requests_fallback,
+                },
+                "retrieval": {
+                    "strategy_counts": dict(self._strategy_counts),
+                    "candidates_retrieved_total": self._candidates_retrieved_total,
+                    "parents_context_total": self._parents_context_total,
+                },
+                "raes": {
+                    "enforcement_counts": dict(self._enforcement_counts),
+                    "registry_verification_counts": dict(self._registry_counts),
+                    "assessor_degraded_counts": dict(self._assessor_degraded_counts),
+                    "decisions": {
+                        "admitted": self._admitted_total,
+                        "selected": self._selected_total,
+                        "not_selected": self._not_selected_total,
+                        "rejected": self._rejected_total,
+                        "escalated": self._escalated_total,
+                    },
+                    "conflicts_preserved_total": self._conflicts_preserved_total,
+                    "graph_edges_total": self._graph_edges_total,
+                },
+                "guardrails": {
+                    "pii_redacted_requests": self._pii_redacted_requests,
+                    "ungrounded_requests": self._ungrounded_requests,
+                    "withheld_requests": self._requests_withheld,
+                },
+                "latencies_ms": {
+                    "total": _compute_latency_stats(list(self._total_ms)),
+                    "retrieval": _compute_latency_stats(list(self._retrieval_ms)),
+                    "rerank": _compute_latency_stats(list(self._rerank_ms)),
+                    "context_and_raes": _compute_latency_stats(list(self._context_ms)),
+                    "generation": _compute_latency_stats(list(self._generation_ms)),
+                },
+                "recent_events": list(self._recent_events),
+            }
+
+
+_OPERATIONAL_METRICS = OperationalMetricsStore()
+
+
+def record_operational_event(**kwargs: Any) -> None:
+    """Record an observed operational request event into the process-local telemetry store."""
+    _OPERATIONAL_METRICS.record_event(**kwargs)
+
+
+def get_operational_metrics_snapshot() -> dict[str, Any]:
+    """Return a thread-safe snapshot of observed operational metrics."""
+    return _OPERATIONAL_METRICS.snapshot()
+
+
+def reset_operational_metrics() -> None:
+    """Reset the process-local operational telemetry store (primarily for deterministic tests)."""
+    _OPERATIONAL_METRICS.reset()

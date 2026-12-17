@@ -274,16 +274,16 @@ The UI uses a clean three-column shell:
 
 ---
 
-### 3.4 Enterprise Metrics & Verification Dashboard (`METRICS`)
+### 3.4 Operational Telemetry Dashboard (`METRICS`)
 
-![RAGnarok Metrics Dashboard](../artifacts/screenshots/metrics.png)
+![RAGnarok Operational Telemetry Dashboard](../artifacts/screenshots/metrics.png)
 
-The **Metrics** tab reads live payloads from `GET /api/benchmarks` and presents 4 KPI summary cards across 4 segmented sub-tabs (`12` interactive Chart.js visualizations + verification tables), plus a one-click Markdown report download (`GET /api/benchmarks/report`):
+The **Metrics** tab reads live payloads from `GET /api/metrics` and presents 4 KPI summary cards across 4 segmented sub-tabs covering 7 operational telemetry sections (with `N/A` for unobserved stage latencies and zero fabricated benchmark data), plus a one-click Markdown report download (`GET /api/metrics/report`):
 
-1. **Retrieval & Multi-Hop:** Recall@K convergence (`K=1..20`), cross-domain IR (`SciFact` & `NFCorpus`), and MultiHop-RAG (`609` articles) coverage.
-2. **Security & RAES:** BIPIA database contamination defense (`0%` DCR), `InputGuard` / `OutputGuard` enforcement, and Stage 3 classifier gate status (`j10.enabled=False`, `c09.enabled=False`).
-3. **Performance & Latency:** Historical Phase 6.5 CPU speedups (`4.19x` DuckDB, `3.97x` FlashRank — **Notes-only**, raw timing artifact unlocated) and latency percentile curves.
-4. **Verification Matrix:** Master scorecard across all 5 evaluation layers.
+1. **System & Corpus:** Live RAES-OPT readiness (`config_sha256`, `j10_enabled=False`, `c09_enabled=False`), DuckDB document/parent/child chunk counts, quarantine count, and BM25/Dense index status.
+2. **RAES-OPT & Gateway:** Enforcement outcome counts, cumulative evidence decisions (`admitted`, `selected`, `not_selected`, `rejected`, `escalated`), assessor degradation counts, `EvidenceRegistry` verification counts, and Output Guard withholding/redaction totals.
+3. **Lifecycle & Latency:** Request lifecycle breakdown (`total`, `completed`, `failed`, `abstained`, `withheld`, `fallback_unverified`), strategy counts, and stage latency distributions (`p50`/`p95`/`mean`).
+4. **Trace & Catalog:** Sanitized recent request trace (last 20 requests, no raw query/document leakage) and canonical operational metric catalog.
 
 ---
 

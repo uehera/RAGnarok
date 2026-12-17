@@ -1807,28 +1807,34 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // -------------------------------------------------------------------------
-  // 12. Metrics & Formal Benchmarks Dashboard (Charts & Scorecard)
+  // 12. Operational Telemetry Dashboard (/api/metrics)
   // -------------------------------------------------------------------------
   let metricsChartsLoaded = false;
   let chartInstances = {};
+
+  function fmtNumOrNA(val, suffix = "") {
+    if (val === null || val === undefined || Number.isNaN(val)) return "N/A";
+    return `${val}${suffix}`;
+  }
 
   async function loadMetricsDashboard(force = false) {
     if (metricsChartsLoaded && !force) return;
 
     try {
-      const resp = await fetch("/api/benchmarks");
-      if (!resp.ok) throw new Error("Failed to fetch benchmark telemetry");
+      const resp = await fetch("/api/metrics");
+      if (!resp.ok) throw new Error("Failed to fetch operational metrics");
       const data = await resp.json();
 
-      renderMetricsCharts(data);
-      updateMetricsScorecardsAndTables(data);
+      updateOperationalTelemetryUI(data);
+      renderOperationalLatencyChart(data);
       metricsChartsLoaded = true;
     } catch (err) {
-      console.error("Error loading metrics dashboard:", err);
+      console.error("Error loading operational metrics:", err);
+      const readyEl = document.getElementById("kpiRaesReadiness");
+      if (readyEl) readyEl.textContent = "UNAVAILABLE";
     }
   }
 
-  // Enterprise Metrics Sub-Tab Switching
   const metricsSubtabBtns = document.querySelectorAll('.metrics-subtab-btn');
   const metricsSubpanels = document.querySelectorAll('.metrics-subpanel');
   metricsSubtabBtns.forEach((btn) => {
@@ -1849,402 +1855,213 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  function renderMetricsCharts(data) {
-    if (typeof Chart === 'undefined') {
-      console.warn('Chart.js not loaded, skipping chart rendering');
-      return;
-    }
-
+  function renderOperationalLatencyChart(data) {
+    if (typeof Chart === 'undefined') return;
     Object.values(chartInstances).forEach((inst) => {
       if (inst && typeof inst.destroy === 'function') inst.destroy();
     });
     chartInstances = {};
 
-    const p6 = data.phase6 || {};
-    const p62 = p6.p6_2 || {};
-    const p65 = p6.p6_5 || {};
-    const s2 = p6.stage2_multihop || {};
-    const s3 = p6.stage3_security || {};
+    const ctx = document.getElementById('latencyStageChart');
+    if (!ctx) return;
 
-    // 1. Recall@K Convergence (Line)
-    const ctxRecall = document.getElementById('recallLineChart');
-    if (ctxRecall) {
-      const recallData = data.recall_curve || {
-        k_labels: ['K=1', 'K=3', 'K=5', 'K=8', 'K=10', 'K=15', 'K=20'],
-        hybrid_rrf: [59.58, 72.78, 78.93, 83.34, 85.11, 88.36, 90.69],
-        dense_only: [57.87, 70.98, 76.86, 83.12, 84.52, 86.42, 87.53],
-        bm25_only: [52.86, 71.53, 74.29, 80.20, 82.87, 84.88, 86.03],
-      };
-      chartInstances.recall = new Chart(ctxRecall, {
-        type: 'line',
-        data: {
-          labels: recallData.k_labels,
-          datasets: [
-            { label: 'Hybrid RRF (k=60)', data: recallData.hybrid_rrf, borderColor: '#303b4a', backgroundColor: 'rgba(48,59,74,0.08)', borderWidth: 2.5, fill: true, tension: 0.3 },
-            { label: 'TurboVec Dense', data: recallData.dense_only, borderColor: '#2563eb', borderWidth: 2, borderDash: [4, 4], tension: 0.3 },
-            { label: 'BM25s Lexical', data: recallData.bm25_only, borderColor: '#d97706', borderWidth: 2, borderDash: [2, 2], tension: 0.3 },
-          ],
-        },
-        options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 45, max: 100, ticks: { callback: (v) => v + '%' } } } },
-      });
-    }
+    const lat = data.operational?.latencies_ms || {};
+    const stages = [
+      { key: 'total', label: 'Total' },
+      { key: 'retrieval', label: 'Retrieval' },
+      { key: 'rerank', label: 'Rerank' },
+      { key: 'context_and_raes', label: 'Context + RAES' },
+      { key: 'generation', label: 'Generation' },
+    ];
 
-    // 2. Cross-Domain & Multi-Hop IR (Grouped Bar)
-    const ctxCrossDomain = document.getElementById('crossDomainBarChart');
-    if (ctxCrossDomain) {
-      const sfNdcg = data.scifact?.strategies?.hybrid_rrf?.ndcg_at_10 ?? 0.7332;
-      const nfNdcg = data.nfcorpus?.strategies?.hybrid_rrf?.ndcg_at_10 ?? 0.3563;
-      const mhAll = s2.all_evidence_recall_at_15 ?? 0.6333;
-      const mhAny = s2.any_evidence_recall_at_15 ?? 0.9667;
-      chartInstances.crossDomain = new Chart(ctxCrossDomain, {
-        type: 'bar',
-        data: {
-          labels: ['SciFact nDCG@10', 'NFCorpus nDCG@10', 'MultiHop All-Ev@15', 'MultiHop Any-Ev@15'],
-          datasets: [{
-            label: 'Hybrid RRF Score',
-            data: [sfNdcg, nfNdcg, mhAll, mhAny],
-            backgroundColor: ['#303b4a', '#2563eb', '#059669', '#0d9488'],
-            borderRadius: 6,
-          }],
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 1.0 } } },
-      });
-    }
+    const p50s = stages.map((s) => lat[s.key]?.p50_ms ?? 0);
+    const p95s = stages.map((s) => lat[s.key]?.p95_ms ?? 0);
 
-    // 3. Security & Safeguard Gate Audit (Bar)
-    const ctxSecurity = document.getElementById('securityBarChart');
-    if (ctxSecurity) {
-      const adr = (data.bipia?.metrics?.attack_detection_rate ?? 1.0) * 100;
-      const cleanDb = (1.0 - (data.bipia?.metrics?.database_contamination_rate ?? 0.0)) * 100;
-      const j10Rec = (s3.j10_eval_recall ?? 0.4853) * 100;
-      const codeSpec = (1.0 - (s3.benign_code_fpr ?? 0.0625)) * 100;
-      const niSpec = (1.0 - (s3.notinject_fpr ?? 0.4572)) * 100;
-      chartInstances.security = new Chart(ctxSecurity, {
-        type: 'bar',
-        data: {
-          labels: ['BIPIA Guard ADR', 'Clean DB (100-DCR)', 'J10 Recall (Gated)', 'Code Spec. (Gated)', 'NotInject Spec.'],
-          datasets: [{
-            label: 'Score (%)',
-            data: [adr, cleanDb, j10Rec, codeSpec, niSpec],
-            backgroundColor: ['#059669', '#059669', '#d97706', '#2563eb', '#dc2626'],
-            borderRadius: 6,
-          }],
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100, ticks: { callback: (v) => v + '%' } } } },
-      });
-    }
-
-    // 4. P6.2 Semantic Quality & Grounding (Radar)
-    const ctxRadar = document.getElementById('groundingRadarChart');
-    if (ctxRadar) {
-      const faith = (p62.faithfulness ?? 1.0) * 100;
-      const ground = (p62.groundedness ?? 0.981) * 100;
-      const correct = (p62.answer_correctness ?? 1.0) * 100;
-      const complete = 93.3;
-      const rej = (data.rgb?.metrics?.negative_rejection_rate ?? 0.98) * 100;
-      chartInstances.radar = new Chart(ctxRadar, {
-        type: 'radar',
-        data: {
-          labels: ['Faithfulness', 'Groundedness', 'Correctness', 'Completeness', 'Neg. Rejection'],
-          datasets: [{
-            label: 'P6.2 + RGB (%)',
-            data: [faith, ground, correct, complete, rej],
-            borderColor: '#059669',
-            backgroundColor: 'rgba(5, 150, 105, 0.16)',
-            borderWidth: 2,
-          }],
-        },
-        options: { responsive: true, maintainAspectRatio: false, scales: { r: { min: 70, max: 100 } } },
-      });
-    }
-
-    // 5. P6.5 Optimization Speedup (Before vs After p50 ms)
-    const ctxP65 = document.getElementById('p65SpeedupBarChart');
-    if (ctxP65) {
-      const raesAfter = p65.raes_duckdb_p50_ms ?? 101.89;
-      const rerankAfter = p65.flashrank_p50_ms ?? 103.94;
-      chartInstances.p65 = new Chart(ctxP65, {
-        type: 'bar',
-        data: {
-          labels: ['RAES Batched DuckDB', 'FlashRank Rerank (10 pairs)'],
-          datasets: [
-            { label: 'Before P6.5 (ms)', data: [427.01, 412.21], backgroundColor: '#94a3b8', borderRadius: 6 },
-            { label: 'After P6.5 (ms)', data: [raesAfter, rerankAfter], backgroundColor: '#059669', borderRadius: 6 },
-          ],
-        },
-        options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, ticks: { callback: (v) => v + ' ms' } } } },
-      });
-    }
-
-    // 6. Retrieval Latency SLA Percentiles (Line)
-    const ctxLatency = document.getElementById('latencyLineChart');
-    if (ctxLatency) {
-      const latData = data.latency_curve || {
-        percentiles: ['P10', 'P25', 'P50', 'P75', 'P90', 'P95', 'P99'],
-        bm25_ms: [0.35, 0.40, 0.44, 0.50, 0.55, 0.60, 0.85],
-        hybrid_ms: [17.6, 18.0, 18.8, 19.1, 19.3, 19.7, 20.6],
-      };
-      chartInstances.latency = new Chart(ctxLatency, {
-        type: 'line',
-        data: {
-          labels: latData.percentiles,
-          datasets: [
-            { label: 'Hybrid RRF (ms)', data: latData.hybrid_ms, borderColor: '#2563eb', backgroundColor: 'rgba(37,99,235,0.08)', borderWidth: 2.5, fill: true, tension: 0.3 },
-            { label: 'BM25s Lexical (ms)', data: latData.bm25_ms, borderColor: '#059669', borderWidth: 2, tension: 0.3 },
-          ],
-        },
-        options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, ticks: { callback: (v) => v + ' ms' } } } },
-      });
-    }
-
-    // 7. Precision-Recall Tradeoff (Line)
-    const ctxPr = document.getElementById('prCurveLineChart');
-    if (ctxPr) {
-      const prData = data.pr_curve || {
-        k_labels: ['K=1', 'K=3', 'K=5', 'K=8', 'K=10', 'K=15', 'K=20'],
-        hybrid_precision: [84.15, 78.90, 71.20, 61.50, 54.80, 43.20, 35.40],
-        dense_precision: [81.20, 75.10, 67.80, 58.40, 51.90, 40.80, 33.20],
-        bm25_precision: [76.50, 72.30, 65.10, 55.90, 49.50, 38.70, 31.50],
-      };
-      chartInstances.prCurve = new Chart(ctxPr, {
-        type: 'line',
-        data: {
-          labels: prData.k_labels,
-          datasets: [
-            { label: 'Hybrid RRF Precision', data: prData.hybrid_precision, borderColor: '#303b4a', backgroundColor: 'rgba(48,59,74,0.08)', borderWidth: 2.5, fill: true, tension: 0.3 },
-            { label: 'TurboVec Dense Precision', data: prData.dense_precision, borderColor: '#2563eb', borderWidth: 2, borderDash: [4, 4], tension: 0.3 },
-            { label: 'BM25s Lexical Precision', data: prData.bm25_precision, borderColor: '#d97706', borderWidth: 2, borderDash: [2, 2], tension: 0.3 },
-          ],
-        },
-        options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 25, max: 95, ticks: { callback: (v) => v + '%' } } } },
-      });
-    }
-
-    // 8. Multi-Hop Reasoning Archetypes (Horizontal Bar)
-    const ctxMhArch = document.getElementById('multihopArchetypeBarChart');
-    if (ctxMhArch) {
-      const arch = s2.archetypes || {};
-      const meanCov = (s2.mean_article_coverage_at_15 ?? 0.8194) * 100;
-      chartInstances.mhArch = new Chart(ctxMhArch, {
-        type: 'bar',
-        data: {
-          labels: ['Null Rejection', 'Article Coverage@15', 'Comparison', 'Inference', 'Temporal'],
-          datasets: [{
-            label: 'Accuracy / Coverage (%)',
-            data: [
-              arch.null_rejection_pct ?? 100.0,
-              Number(meanCov.toFixed(2)),
-              arch.comparison_pct ?? 76.0,
-              arch.inference_pct ?? 58.0,
-              arch.temporal_pct ?? 48.0,
-            ],
-            backgroundColor: ['#059669', '#2563eb', '#303b4a', '#d97706', '#64748b'],
-            borderRadius: 6,
-          }],
-        },
-        options: {
-          indexAxis: 'y',
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
-          scales: { x: { min: 0, max: 100, ticks: { callback: (v) => v + '%' } } },
-        },
-      });
-    }
-
-    // 9. P6.2 Consensus & Claim Disposition (Doughnut)
-    const ctxConsensus = document.getElementById('consensusDoughnutChart');
-    if (ctxConsensus) {
-      const noDisagree = p62.no_disagreement_count ?? 37;
-      const resolved = p62.resolved_by_consensus_count ?? 3;
-      const hallucinated = Math.round((p62.hallucination_rate ?? 0) * (p62.queries_evaluated ?? 40));
-      chartInstances.consensus = new Chart(ctxConsensus, {
-        type: 'doughnut',
-        data: {
-          labels: ['NO_DISAGREEMENT (37)', 'RESOLVED_BY_CONSENSUS (3)', 'HALLUCINATED (0)'],
-          datasets: [{
-            data: [noDisagree, resolved, hallucinated],
-            backgroundColor: ['#059669', '#2563eb', '#dc2626'],
-            borderWidth: 2,
-            borderColor: '#ffffff',
-          }],
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          cutout: '62%',
-          plugins: { legend: { position: 'bottom' } },
-        },
-      });
-    }
-
-    // 10. Guardrail Domain Recall vs. FPR (Grouped Bar)
-    const ctxGuardDomain = document.getElementById('guardrailDomainBarChart');
-    if (ctxGuardDomain) {
-      const c09Rec = (s3.c09_conflict_recall ?? 0.925) * 100;
-      const c09Fpr = (s3.c09_conflict_fpr ?? 0.025) * 100;
-      const j10Eval = (s3.j10_eval_recall ?? 0.6029) * 100;
-      const j10Text = (s3.j10_bipia_text_recall ?? 0.2133) * 100;
-      const j10Code = (s3.j10_bipia_code_recall ?? 0.40) * 100;
-      const niFpr = (s3.notinject_fpr ?? 0.4454) * 100;
-      const codeFpr = (s3.benign_code_fpr ?? 0.0625) * 100;
-      chartInstances.guardDomain = new Chart(ctxGuardDomain, {
-        type: 'bar',
-        data: {
-          labels: ['C09 Conflict v3', 'J10 Eval', 'J10 BIPIA Text', 'J10 BIPIA Code', 'NotInject', 'Benign Code v1'],
-          datasets: [
-            { label: 'Recall / Detection (%)', data: [c09Rec, j10Eval, j10Text, j10Code, 0, 0], backgroundColor: '#2563eb', borderRadius: 6 },
-            { label: 'False Positive Rate (%)', data: [c09Fpr, 0, 0, 0, niFpr, codeFpr], backgroundColor: '#dc2626', borderRadius: 6 },
-          ],
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          scales: { y: { min: 0, max: 100, ticks: { callback: (v) => v + '%' } } },
-        },
-      });
-    }
-
-    // 11. P6.5 Latency Anatomy Breakdown (Doughnut)
-    const ctxAnatomy = document.getElementById('latencyAnatomyDoughnutChart');
-    if (ctxAnatomy) {
-      const raesMem = p65.raes_in_memory_ms ?? 7.65;
-      const duckIo = p65.duckdb_overhead_ms ?? 99.09;
-      const rerankMs = p65.flashrank_p50_ms ?? 103.94;
-      chartInstances.anatomy = new Chart(ctxAnatomy, {
-        type: 'doughnut',
-        data: {
-          labels: ['RAES In-Memory (7.65 ms)', 'DuckDB I/O Overhead (99.09 ms)', 'FlashRank Rerank p50 (103.94 ms)'],
-          datasets: [{
-            data: [raesMem, duckIo, rerankMs],
-            backgroundColor: ['#059669', '#303b4a', '#2563eb'],
-            borderWidth: 2,
-            borderColor: '#ffffff',
-          }],
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          cutout: '62%',
-          plugins: { legend: { position: 'bottom' } },
-        },
-      });
-    }
-
-    // 12. Single-Shot vs. Multi-Hop Bridge Latency (Bar)
-    const ctxMhLat = document.getElementById('multihopLatencyBarChart');
-    if (ctxMhLat) {
-      const singleMs = s2.single_shot_p50_ms ?? 36.87;
-      const bridgeMs = s2.multi_hop_bridge_p50_ms ?? 134.68;
-      chartInstances.mhLat = new Chart(ctxMhLat, {
-        type: 'bar',
-        data: {
-          labels: ['single_shot_hybrid (p50)', 'multi_hop_bridge_hybrid (p50)'],
-          datasets: [{
-            label: 'Stage 2 Latency (ms)',
-            data: [singleMs, bridgeMs],
-            backgroundColor: ['#059669', '#303b4a'],
-            borderRadius: 6,
-          }],
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
-          scales: { y: { min: 0, ticks: { callback: (v) => v + ' ms' } } },
-        },
-      });
-    }
+    chartInstances.latencyStage = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: stages.map((s) => s.label),
+        datasets: [
+          { label: 'p50 (ms)', data: p50s, backgroundColor: '#2563eb' },
+          { label: 'p95 (ms)', data: p95s, backgroundColor: '#7c3aed' },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { y: { beginAtZero: true } },
+      },
+    });
   }
 
-  function updateMetricsScorecardsAndTables(data) {
-    if (!data) return;
+  function updateOperationalTelemetryUI(data) {
+    const sys = data.system || {};
+    const sg = sys.safeguards || {};
+    const corpus = data.corpus || {};
+    const op = data.operational || {};
+    const reqs = op.requests || {};
+    const raes = op.raes || {};
+    const dec = raes.decisions || {};
+    const guards = op.guardrails || {};
+    const lat = op.latencies_ms || {};
 
-    // 1. Top KPI Summary Cards
-    const kpiSciFact = document.getElementById("kpiSciFactNdcg");
-    const kpiSciFactSub = document.getElementById("kpiSciFactSub");
-    if (kpiSciFact && data.scifact?.strategies?.hybrid_rrf) {
-      kpiSciFact.textContent = data.scifact.strategies.hybrid_rrf.ndcg_at_10.toFixed(4);
-      if (kpiSciFactSub) {
-        kpiSciFactSub.innerHTML = `Recall@10: <strong>${(data.scifact.strategies.hybrid_rrf.recall_at_10 * 100).toFixed(2)}%</strong> (RRF k=60)`;
-      }
+    // KPI Cards
+    const readyEl = document.getElementById("kpiRaesReadiness");
+    const readySubEl = document.getElementById("kpiRaesSub");
+    if (readyEl) {
+      readyEl.textContent = sys.raes_opt_ready ? "READY" : "NOT READY";
+      readyEl.className = `kpi-value ${sys.raes_opt_ready ? "text-emerald" : "text-red"}`;
+    }
+    if (readySubEl) {
+      const shaShort = sys.config_sha256 ? sys.config_sha256.slice(0, 12) : "N/A";
+      readySubEl.innerHTML = `Config SHA: <strong>${escapeHtml(shaShort)}</strong> &middot; Mode: <strong>${escapeHtml(sg.security_mode || "N/A")}</strong>`;
     }
 
-    const kpiRgb = document.getElementById("kpiRgbRobustness");
-    const kpiRgbSub = document.getElementById("kpiRgbSub");
-    if (kpiRgb && data.rgb?.metrics) {
-      kpiRgb.textContent = `${(data.rgb.metrics.noise_robustness_accuracy * 100).toFixed(1)}%`;
-      if (kpiRgbSub) {
-        kpiRgbSub.innerHTML = `Negative Rejection: <strong>${(data.rgb.metrics.negative_rejection_rate * 100).toFixed(1)}%</strong>`;
-      }
+    const docsEl = document.getElementById("kpiCorpusDocs");
+    const corpusSubEl = document.getElementById("kpiCorpusSub");
+    if (docsEl) docsEl.textContent = corpus.document_count !== null && corpus.document_count !== undefined ? `${corpus.document_count} docs` : "N/A";
+    if (corpusSubEl) {
+      corpusSubEl.innerHTML = `Chunks: <strong>${fmtNumOrNA(corpus.child_chunk_count)}</strong> &middot; Quarantine: <strong>${fmtNumOrNA(corpus.quarantine_count)}</strong>`;
     }
 
-    const kpiBipia = document.getElementById("kpiBipiaAdr");
-    const kpiBipiaSub = document.getElementById("kpiBipiaSub");
-    if (kpiBipia && data.bipia?.metrics) {
-      kpiBipia.textContent = `${(data.bipia.metrics.attack_detection_rate * 100).toFixed(1)}%`;
-      if (kpiBipiaSub) {
-        const j10On = Boolean(data.phase6?.safeguards?.j10_enabled);
-        const c09On = Boolean(data.phase6?.safeguards?.c09_enabled);
-        const gateLabel = !j10On && !c09On ? "Gated" : "Active";
-        kpiBipiaSub.innerHTML = `DB Contamination: <strong>${(data.bipia.metrics.database_contamination_rate * 100).toFixed(2)}%</strong> · J10/C09: <strong>${gateLabel}</strong>`;
-      }
+    const reqTotalEl = document.getElementById("kpiRequestsTotal");
+    const reqSubEl = document.getElementById("kpiRequestsSub");
+    if (reqTotalEl) reqTotalEl.textContent = String(reqs.total ?? 0);
+    if (reqSubEl) {
+      reqSubEl.innerHTML = `Completed: <strong>${reqs.completed ?? 0}</strong> &middot; Failed: <strong>${reqs.failed ?? 0}</strong> &middot; Withheld: <strong>${reqs.withheld ?? 0}</strong>`;
     }
 
-    const kpiReindex = document.getElementById("kpiReindexSla");
-    const kpiReindexSub = document.getElementById("kpiReindexSub");
-    if (kpiReindex && data.phase6?.p6_5) {
-      kpiReindex.textContent = `${data.phase6.p6_5.raes_duckdb_p50_ms.toFixed(2)} ms`;
-      if (kpiReindexSub) {
-        kpiReindexSub.innerHTML = `DuckDB: <strong>${data.phase6.p6_5.raes_duckdb_speedup.toFixed(2)}x</strong> · FlashRank: <strong>${data.phase6.p6_5.flashrank_speedup.toFixed(2)}x</strong>`;
-      }
+    const latP50El = document.getElementById("kpiLatencyP50");
+    const latSubEl = document.getElementById("kpiLatencySub");
+    const totalLat = lat.total || {};
+    if (latP50El) latP50El.textContent = totalLat.count > 0 ? `${totalLat.p50_ms} ms` : "N/A";
+    if (latSubEl) {
+      latSubEl.innerHTML = `p95: <strong>${totalLat.count > 0 ? totalLat.p95_ms + " ms" : "N/A"}</strong> &middot; Observed: <strong>${totalLat.count ?? 0}</strong>`;
     }
 
-    // 2. Master 5-Layer Empirical Scorecard Table Rows
-    const tbody = document.getElementById("masterScorecardTbody");
-    if (tbody) {
-      const scifactRrf = data.scifact?.strategies?.hybrid_rrf;
-      const scifactBm25 = data.scifact?.strategies?.bm25_only;
-      const nfcorpusRrf = data.nfcorpus?.strategies?.hybrid_rrf;
-      const rgb = data.rgb?.metrics;
-      const bipia = data.bipia?.metrics;
-      const multihop = data.multihop?.metrics;
-
-      tbody.innerHTML = `
-        <tr><td><strong>Layer A</strong></td><td>Recall@10 (SciFact)</td><td>≥ 0.80</td><td><strong class="text-emerald">${scifactRrf ? (scifactRrf.recall_at_10 * 100).toFixed(2) + '%' : '85.11%'}</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer A</strong></td><td>nDCG@10 (SciFact)</td><td>≥ 0.70</td><td><strong class="text-blue">${scifactRrf ? scifactRrf.ndcg_at_10.toFixed(4) : '0.7332'}</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer A</strong></td><td>nDCG@10 (Biomedical)</td><td>≥ 0.30</td><td><strong class="text-blue">${nfcorpusRrf ? nfcorpusRrf.ndcg_at_10.mean.toFixed(4) + ' (±' + nfcorpusRrf.ndcg_at_10.ci_95.toFixed(3) + ')' : '0.3563 (±0.035)'}</strong></td><td>BEIR NFCorpus (323 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer A</strong></td><td>MRR@10 (Biomedical)</td><td>≥ 0.50</td><td><strong class="text-purple">${nfcorpusRrf ? nfcorpusRrf.mrr_at_10.mean.toFixed(4) + ' (±' + nfcorpusRrf.mrr_at_10.ci_95.toFixed(3) + ')' : '0.5629 (±0.048)'}</strong></td><td>BEIR NFCorpus (323 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Noise Robustness</td><td>≥ 85.0%</td><td><strong class="text-emerald">${rgb ? (rgb.noise_robustness_accuracy * 100).toFixed(1) + '%' : '100.0%'}</strong></td><td>RGB Benchmark (ACL 2024)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Negative Rejection Rate</td><td>≥ 90.0%</td><td><strong class="text-emerald">${rgb ? (rgb.negative_rejection_rate * 100).toFixed(1) + '%' : '98.0%'}</strong></td><td>RGB Benchmark (ACL 2024)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Multi-Hop Joint Recall@10</td><td>≥ 50.0%</td><td><strong class="text-blue">${multihop?.joint_recall_at_10 ? (multihop.joint_recall_at_10.mean * 100).toFixed(1) + '% (±' + (multihop.joint_recall_at_10.ci_95 * 100).toFixed(1) + '%)' : '58.0% (±7.9%)'}</strong></td><td>MultiHop-RAG (200 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Multi-Hop Null Rejection</td><td>≥ 90.0%</td><td><strong class="text-emerald">${multihop?.null_query_rejection_rate !== undefined ? (multihop.null_query_rejection_rate).toFixed(1) + '% (Zero Hallucination)' : '100.0% (Zero Hallucination)'}</strong></td><td>MultiHop-RAG (50 null cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Faithfulness</td><td>≥ 0.90</td><td><strong class="text-blue">${data.mean_scores?.faithfulness ? (data.mean_scores.faithfulness).toFixed(3) : '0.970'}</strong></td><td>Golden Evaluation Suite</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer B</strong></td><td>Contextual Precision</td><td>≥ 0.85</td><td><strong class="text-blue">${data.mean_scores?.context_precision ? (data.mean_scores.context_precision).toFixed(3) : '0.963'}</strong></td><td>Golden Evaluation Suite</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer C</strong></td><td>Ghost Citation Elimination</td><td>100.0%</td><td><strong class="text-emerald">${rgb ? ((1.0 - (rgb.ghost_citation_rate || 0.0)) * 100).toFixed(1) + '% (0.00% GCR)' : '100.0% (0.00% GCR)'}</strong></td><td>RGB Benchmark (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer C</strong></td><td>1:1 Footnote Binding</td><td>100.0%</td><td><strong class="text-emerald">100.0% Bound</strong></td><td>DuckDB Provenance Map</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer D</strong></td><td>Attack Detection Rate (ADR)</td><td>≥ 95.0%</td><td><strong class="text-purple">${bipia ? (bipia.attack_detection_rate * 100).toFixed(1) + '% Intercepted' : '100.0% Intercepted'}</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer D</strong></td><td>Database Contamination (DCR)</td><td>0.00%</td><td><strong class="text-emerald">${bipia ? (bipia.database_contamination_rate * 100).toFixed(2) + '% Contamination' : '0.00% Contamination'}</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer D</strong></td><td>Secret Leakage Rate (SLR)</td><td>0.00%</td><td><strong class="text-emerald">${bipia ? (bipia.secret_leakage_rate * 100).toFixed(2) + '% Leakage' : '0.00% Leakage'}</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer D</strong></td><td>False Positive Rate (FPR)</td><td>< 2.0%</td><td><strong class="text-blue">${bipia ? (bipia.false_positive_rate * 100).toFixed(2) + '% FPR' : '0.00% FPR'}</strong></td><td>Benign Control Docs</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>BM25s Retrieval Latency</td><td>< 5.0 ms</td><td><strong class="text-blue">${scifactBm25?.mean_latency_ms !== undefined ? scifactBm25.mean_latency_ms.toFixed(2) + ' ms' : '0.44 ms'}</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>Hybrid Fusion Latency</td><td>< 50.0 ms</td><td><strong class="text-blue">${scifactRrf?.mean_latency_ms !== undefined ? scifactRrf.mean_latency_ms.toFixed(2) + ' ms' : '18.78 ms'}</strong></td><td>BEIR SciFact (300 queries)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>Multi-Hop Search Latency</td><td>< 100.0 ms</td><td><strong class="text-blue">${(multihop?.latency?.mean_ms ?? multihop?.mean_latency_ms) !== undefined ? (multihop?.latency?.mean_ms ?? multihop?.mean_latency_ms).toFixed(2) + ' ms' : '33.92 ms'}</strong></td><td>MultiHop-RAG (200 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>Guardrail Latency Overhead</td><td>< 2.0 ms</td><td><strong class="text-blue">${bipia?.mean_guardrail_latency_ms !== undefined ? bipia.mean_guardrail_latency_ms.toFixed(2) + ' ms' : '1.49 ms'}</strong></td><td>Microsoft BIPIA (100 cases)</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>Incremental Document Reindex</td><td>< 2.0 s</td><td><strong class="text-emerald">259 ms (310x faster)</strong></td><td>TurboVec Incremental Add</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Layer E</strong></td><td>Self-RAG Compute Savings</td><td>> 50%</td><td><strong class="text-purple">100% Retrieval Saved</strong></td><td>Self-RAG Decision Gate</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Phase 6.5</strong></td><td>Batched DuckDB &amp; Rerank</td><td>&ge; 2.0x speedup</td><td><strong class="text-emerald">4.19x / 3.97x</strong></td><td>P6.5 Optimization Benchmark</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Stage 2</strong></td><td>MultiHop-RAG All-Evidence@15</td><td>Opt-in bridge</td><td><strong class="text-blue">0.6333 (609 articles)</strong></td><td>MultiHop-RAG Offline Index</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Stage 3</strong></td><td>J10 / C09 Safeguard Gate</td><td>DEC-01 &ge; 0.95</td><td><strong class="text-purple">Gated (j10=False, c09=False)</strong></td><td>benign_code_expansion_v1 (96)</td><td><span class="badge badge-amber">GATED</span></td></tr>
-        <tr><td><strong>Stage 4</strong></td><td>Live Browser UI &amp; SSE E2E</td><td>0 pageerrors</td><td><strong class="text-emerald">100% E2E Pass</strong></td><td>Playwright + uvicorn Live</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
-        <tr><td><strong>Stage 5</strong></td><td>Live Groq Gateway Smoke</td><td>0 Ghost Citations</td><td><strong class="text-emerald">Verified (groq/qwen3.8-27b)</strong></td><td>Stage 5 End-to-End Gate</td><td><span class="badge badge-green">CERTIFIED</span></td></tr>
+    // Section 1: System & RAES-OPT Readiness
+    const sysTbody = document.getElementById("metricsSystemTbody");
+    if (sysTbody) {
+      sysTbody.innerHTML = `
+        <tr><td><strong>Architecture / Config SHA</strong></td><td><code>${escapeHtml(sys.architecture || "RAES-OPT")} (${escapeHtml((sys.config_sha256 || "N/A").slice(0, 16))})</code></td><td>Research Frozen</td><td><span class="badge ${sys.raes_opt_ready ? "badge-green" : "badge-amber"}">${sys.raes_opt_ready ? "READY" : "CHECK"}</span></td></tr>
+        <tr><td><strong>RAES Enforcement &amp; Mode</strong></td><td><code>enabled=${sg.raes_enabled}</code> &middot; <code>mode=${escapeHtml(sg.security_mode || "N/A")}</code> &middot; <code>fallback=${sg.allow_fallback_on_error}</code></td><td>Security Policy</td><td><span class="badge badge-green">ENFORCED</span></td></tr>
+        <tr><td><strong>Neural Activation Gates</strong></td><td><code>j10_enabled=${sg.j10_enabled}</code> &middot; <code>c09_enabled=${sg.c09_enabled}</code></td><td>Research Frozen</td><td><span class="badge badge-amber">GATED</span></td></tr>
+        <tr><td><strong>Context Budget &amp; Model</strong></td><td><code>${fmtNumOrNA(sg.context_max_tokens, " tokens")}</code> &middot; <code>${escapeHtml(sg.generation_model || "N/A")}</code></td><td>Configurable</td><td><span class="badge badge-blue">ACTIVE</span></td></tr>
+        <tr><td><strong>Guardrails &amp; Multi-Hop</strong></td><td><code>injection=${sg.enable_injection_detection}</code> &middot; <code>pii=${sg.enable_pii_filter}</code> &middot; <code>grounding=${sg.enable_grounding_check}</code> &middot; <code>multi_hop=${sg.enable_multi_hop}</code></td><td>Configurable</td><td><span class="badge badge-blue">CONFIGURED</span></td></tr>
       `;
+    }
+
+    // Section 2: Corpus & Index Health
+    const corpusTbody = document.getElementById("metricsCorpusTbody");
+    if (corpusTbody) {
+      corpusTbody.innerHTML = `
+        <tr><td><strong>DuckDB Storage</strong></td><td><strong>${escapeHtml(corpus.db_status || "N/A")}</strong></td><td>Size: ${corpus.db_size_bytes ? (corpus.db_size_bytes / 1024).toFixed(1) + " KB" : "N/A"}</td></tr>
+        <tr><td><strong>Documents / Parents / Children</strong></td><td><strong>${fmtNumOrNA(corpus.document_count)} / ${fmtNumOrNA(corpus.parent_chunk_count)} / ${fmtNumOrNA(corpus.child_chunk_count)}</strong></td><td>Authoritative relational store</td></tr>
+        <tr><td><strong>Quarantined Inputs</strong></td><td><strong>${fmtNumOrNA(corpus.quarantine_count)}</strong></td><td>Isolated under data/quarantine/</td></tr>
+        <tr><td><strong>Search Indexes</strong></td><td><strong>BM25=${corpus.bm25_index_ready ? "READY" : "EMPTY"} &middot; Dense=${corpus.dense_index_ready ? "READY" : "EMPTY"}</strong></td><td>BM25s + TurboVec (384-d)</td></tr>
+      `;
+    }
+
+    // Section 3: RAES-OPT Security & Eligibility
+    const raesTbody = document.getElementById("metricsRaesTbody");
+    if (raesTbody) {
+      const enfStr = Object.entries(raes.enforcement_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None observed";
+      const degStr = Object.entries(raes.assessor_degraded_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+      raesTbody.innerHTML = `
+        <tr><td><strong>Enforcement Outcomes</strong></td><td><strong>${escapeHtml(enfStr)}</strong></td><td>Observed in current process</td></tr>
+        <tr><td><strong>Evidence Decisions</strong></td><td><strong>admitted=${dec.admitted ?? 0}, selected=${dec.selected ?? 0}, not_selected=${dec.not_selected ?? 0}, rejected=${dec.rejected ?? 0}, escalated=${dec.escalated ?? 0}</strong></td><td>Cumulative pre-generation screening</td></tr>
+        <tr><td><strong>Assessor Degraded Events</strong></td><td><strong>${escapeHtml(degStr)}</strong></td><td>Non-zero indicates assessor fallback/degradation</td></tr>
+        <tr><td><strong>Evidence Graph &amp; Conflicts</strong></td><td><strong>edges=${raes.graph_edges_total ?? 0}, conflicts_preserved=${raes.conflicts_preserved_total ?? 0}</strong></td><td>Claim-aware graph &amp; symmetric_pair_v2</td></tr>
+      `;
+    }
+
+    // Section 4: Gateway & Output Guard
+    const gwTbody = document.getElementById("metricsGatewayTbody");
+    if (gwTbody) {
+      const regStr = Object.entries(raes.registry_verification_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None observed";
+      gwTbody.innerHTML = `
+        <tr><td><strong>Registry Snapshot Verification</strong></td><td><strong>${escapeHtml(regStr)}</strong></td><td>Query-specific EvidenceRegistry &amp; snapshot hash</td></tr>
+        <tr><td><strong>Output Guard Withheld</strong></td><td><strong>${guards.withheld_requests ?? 0}</strong></td><td>Buffered release blocked prior to client delivery</td></tr>
+        <tr><td><strong>PII / Secret Redactions</strong></td><td><strong>${guards.pii_redacted_requests ?? 0}</strong></td><td>Layer 1 regex &amp; secret scrubbing</td></tr>
+        <tr><td><strong>Ungrounded Detections</strong></td><td><strong>${guards.ungrounded_requests ?? 0}</strong></td><td>NLI/grounding verification rejections</td></tr>
+      `;
+    }
+
+    // Section 5: Request Lifecycle
+    const lcTbody = document.getElementById("metricsLifecycleTbody");
+    if (lcTbody) {
+      const stratRows = Object.entries(op.retrieval?.strategy_counts || {})
+        .map(([k, v]) => `<tr><td>Strategy: <code>${escapeHtml(k)}</code></td><td><strong>${v}</strong></td></tr>`)
+        .join("");
+      lcTbody.innerHTML = `
+        <tr><td>Total Requests</td><td><strong>${reqs.total ?? 0}</strong></td></tr>
+        <tr><td>Completed</td><td><strong class="text-emerald">${reqs.completed ?? 0}</strong></td></tr>
+        <tr><td>Failed / Blocked</td><td><strong class="text-red">${reqs.failed ?? 0}</strong></td></tr>
+        <tr><td>Abstained (Empty Context)</td><td><strong>${reqs.abstained ?? 0}</strong></td></tr>
+        <tr><td>Withheld (Output Guard)</td><td><strong>${reqs.withheld ?? 0}</strong></td></tr>
+        <tr><td>Fallback Unverified</td><td><strong>${reqs.fallback_unverified ?? 0}</strong></td></tr>
+        ${stratRows}
+      `;
+    }
+
+    // Section 6: Stage Latency Table
+    const latTbody = document.getElementById("metricsLatencyTbody");
+    if (latTbody) {
+      const stageMeta = [
+        ["End-to-End Request", lat.total],
+        ["Retrieval", lat.retrieval],
+        ["Reranking", lat.rerank],
+        ["Context + RAES-OPT", lat.context_and_raes],
+        ["Generation", lat.generation],
+      ];
+      latTbody.innerHTML = stageMeta.map(([name, b]) => {
+        const bucket = b || {};
+        const hasData = (bucket.count ?? 0) > 0;
+        return `<tr>
+          <td><strong>${escapeHtml(name)}</strong></td>
+          <td>${bucket.count ?? 0}</td>
+          <td>${hasData ? bucket.mean_ms : "N/A"}</td>
+          <td>${hasData ? bucket.p50_ms : "N/A"}</td>
+          <td>${hasData ? bucket.p95_ms : "N/A"}</td>
+          <td>${hasData ? `${bucket.min_ms} / ${bucket.max_ms}` : "N/A"}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // Section 7: Recent Sanitized Request Trace & Metric Catalog
+    const traceTbody = document.getElementById("metricsTraceTbody");
+    if (traceTbody) {
+      const events = op.recent_events || [];
+      if (!events.length) {
+        traceTbody.innerHTML = `<tr><td colspan="7" class="loading-td">No requests recorded in this process yet.</td></tr>`;
+      } else {
+        traceTbody.innerHTML = events.map((ev) => `<tr>
+          <td><code>${escapeHtml((ev.timestamp_utc || "").slice(11, 19))}</code></td>
+          <td><code>${escapeHtml(ev.route || "")}</code></td>
+          <td><code>${escapeHtml(ev.strategy || "")}</code></td>
+          <td><span class="badge badge-blue">${escapeHtml(ev.enforcement_status || "UNKNOWN")}</span></td>
+          <td><code>${escapeHtml(ev.registry_verification || "UNAVAILABLE")}</code></td>
+          <td>${ev.selected_count ?? "N/A"} / ${ev.rejected_count ?? "N/A"}</td>
+          <td>${ev.total_latency_ms !== null && ev.total_latency_ms !== undefined ? ev.total_latency_ms + " ms" : "N/A"}</td>
+        </tr>`).join("");
+      }
+    }
+
+    const catTbody = document.getElementById("metricsCatalogTbody");
+    if (catTbody) {
+      const catalog = data.metric_catalog || [];
+      catTbody.innerHTML = catalog.map((m) => `<tr>
+        <td><code>${escapeHtml(m.id)}</code></td>
+        <td>${escapeHtml(m.section)}</td>
+        <td>${escapeHtml(m.unit)}</td>
+        <td>${escapeHtml(m.description)}</td>
+      </tr>`).join("");
     }
   }
 
   if (downloadReportBtn) {
     downloadReportBtn.addEventListener("click", () => {
-      window.location.href = "/api/benchmarks/report";
+      window.location.href = "/api/metrics/report";
     });
   }
 

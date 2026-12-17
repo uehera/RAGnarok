@@ -199,7 +199,7 @@ src/ragnarok/
 
 | Operational Surface | Access Point | Capabilities |
 |---|---|---|
-| **Web Interface** | `rag ui` (`http://127.0.0.1:8000`) | Interactive Chat + Evidence Drawer, Library upload & index sync, Vault quarantine forensics, and 12-chart Metrics dashboard. |
-| **REST & SSE API** | `/api/health`, `/api/stats`, `/api/query`, `/api/chat/stream`, `/api/documents`, `/api/ingest`, `/api/ingest/batch`, `/api/reindex`, `/api/quarantine`, `/api/benchmarks`, `/api/benchmarks/report` | Typed Pydantic validation, optional `hmac.compare_digest` API key auth, `50 MiB` upload caps, and SSE streaming. |
+| **Web Interface** | `rag ui` (`http://127.0.0.1:8000`) | Interactive Chat + Evidence Drawer, Library upload & index sync, Vault quarantine forensics, and Operational Telemetry dashboard. |
+| **REST & SSE API** | `/api/health`, `/api/stats`, `/api/query`, `/api/chat/stream`, `/api/documents`, `/api/ingest`, `/api/ingest/batch`, `/api/reindex`, `/api/quarantine`, `/api/metrics`, `/api/metrics/report` | Typed Pydantic validation, optional `hmac.compare_digest` API key auth, `50 MiB` upload caps, and SSE streaming. |
 | **CLI Admin Deck** | `uv run rag <command>` | `query`, `ingest`, `add`, `reindex`, `stats`, `raes`, `doctor`, `ui`, and `test <probe>`. |
 | **Dual Terminal REPLs** | `rag -c` (**RAG Chat**) & `rag dev` (**RAG Dev**) | Multi-turn conversational Q&A (`/sources`, `/source <N>`, `/strategy`, `/rerank`, `/multihop`, `/status`, `:q`) and developer workspace with `prompt_toolkit` history and tab completion. |

@@ -11,31 +11,35 @@ Provides:
 - POST /api/ingest: Single-file multipart upload and ingestion.
 - POST /api/ingest/batch: Multi-file multipart upload with single batch reindex.
 - GET  /api/quarantine: Audit logs of quarantined adversarial documents.
-- GET  /api/benchmarks: RAGAS formal evaluation and Phase 6 scorecard.
-- GET  /api/benchmarks/report: Downloadable Markdown evaluation report.
+- GET  /api/metrics: Live operational telemetry, RAES-OPT readiness, and corpus health.
+- GET  /api/metrics/report: Downloadable Markdown operational telemetry report.
+- GET  /api/benchmarks: Deprecated compatibility alias for /api/metrics.
+- GET  /api/benchmarks/report: Deprecated compatibility alias for /api/metrics/report.
 """
 
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 from pathlib import Path
+import time
 from typing import Any, Literal
 from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ragnarok.core.config import SelfRagConfig, load_config, resolve_repo_path
 from ragnarok.core.exceptions import RaesEnforcementError
 from ragnarok.core.telemetry import (
     enrich_telemetry_with_gateway,
+    get_metric_catalog,
+    get_operational_metrics_snapshot,
+    record_operational_event,
     sanitize_error_code_and_message,
 )
-from ragnarok.evals.ragas_bench import RagasBenchmarkRunner
 from ragnarok.gateway import (
     GatewaySecurityViolation,
     GenerationGatewayRequest,
@@ -95,43 +99,6 @@ def _save_upload_bounded(
         target_path.unlink(missing_ok=True)
         raise
     return target_path, safe_filename
-
-
-@functools.lru_cache(maxsize=1)
-def _cached_ragas_eval() -> dict[str, Any]:
-    """Caches deterministic RAGAS benchmark evaluation across /api/benchmarks requests."""
-    runner = RagasBenchmarkRunner()
-    report = runner.run_deterministic_eval()
-    return {
-        "total_cases": report.total_cases,
-        "passed_cases": report.passed_cases,
-        "all_passed": report.all_passed,
-        "thresholds": {
-            "context_precision": runner.thresholds.context_precision,
-            "context_recall": runner.thresholds.context_recall,
-            "faithfulness": runner.thresholds.faithfulness,
-            "answer_relevancy": runner.thresholds.answer_relevancy,
-        },
-        "mean_scores": {
-            "context_precision": report.mean_context_precision,
-            "context_recall": report.mean_context_recall,
-            "faithfulness": report.mean_faithfulness,
-            "answer_relevancy": report.mean_answer_relevancy,
-        },
-        "cases": [
-            {
-                "case_id": r.case_id,
-                "category": r.category,
-                "query": r.query,
-                "context_precision": r.context_precision,
-                "context_recall": r.context_recall,
-                "faithfulness": r.faithfulness,
-                "answer_relevancy": r.answer_relevancy,
-                "passed": r.passed,
-            }
-            for r in report.results
-        ],
-    }
 
 
 @router.get("/health")
@@ -196,6 +163,7 @@ def get_stats() -> dict[str, Any]:
 @router.post("/query")
 def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
     """Executes single-shot query validation, retrieval, and synthesis."""
+    req_start = time.perf_counter()
     config = load_config()
     guard_service = GuardrailsService.from_config(config=config)
 
@@ -301,7 +269,9 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
             stream=False,
             allow_unverified_context=allow_unverified,
         )
+        gen_start = time.perf_counter()
         gw_res = gateway.execute(gw_req)
+        gen_ms = (time.perf_counter() - gen_start) * 1000.0
         enriched_telemetry = enrich_telemetry_with_gateway(
             getattr(context_payload, "raes_telemetry", None),
             config=config,
@@ -310,6 +280,14 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         )
     except RaesEnforcementError as exc:
         code, safe_msg = sanitize_error_code_and_message(exc)
+        record_operational_event(
+            route="/api/query",
+            strategy=req.strategy,
+            completed=False,
+            failed=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            failure_code=code,
+        )
         logger.warning("Query blocked by RAES enforcement", error_code=code)
         raise HTTPException(
             status_code=503,
@@ -317,12 +295,28 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         ) from exc
     except GatewaySecurityViolation as exc:
         code, safe_msg = sanitize_error_code_and_message(exc)
+        record_operational_event(
+            route="/api/query",
+            strategy=req.strategy,
+            completed=False,
+            failed=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            failure_code=code,
+        )
         logger.warning("Query blocked by gateway security policy", error_code=code)
         raise HTTPException(
             status_code=403,
             detail=f"{safe_msg} ({code})",
         ) from exc
     except RuntimeError as exc:
+        record_operational_event(
+            route="/api/query",
+            strategy=req.strategy,
+            completed=False,
+            failed=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            failure_code="UPSTREAM_UNAVAILABLE",
+        )
         logger.warning("Upstream generation provider failed", error_type=type(exc).__name__)
         raise HTTPException(
             status_code=502,
@@ -398,6 +392,28 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         }
     )
 
+    final_telemetry = enriched_telemetry if self_rag_decision != "DIRECT_GENERATE" else None
+    withheld_flag = bool(
+        getattr(response, "output_guard_decision", None) is not None
+        and getattr(response.output_guard_decision, "withheld", False)
+    )
+    record_operational_event(
+        route="/api/query",
+        strategy=req.strategy,
+        completed=True,
+        failed=False,
+        abstained=bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE"),
+        withheld=withheld_flag,
+        pii_redacted=bool(response.secrets_redacted),
+        is_grounded=response.is_grounded,
+        candidate_count=candidate_count,
+        parent_count=parent_count,
+        timings=timings,
+        total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+        generation_latency_ms=gen_ms,
+        raes_telemetry=final_telemetry,
+    )
+
     return {
         "is_safe": True,
         "answer": response.answer,
@@ -408,13 +424,14 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         "secrets_redacted": response.secrets_redacted,
         "knowledge_type": knowledge_type,
         "retrieval_metrics": retrieval_metrics,
-        "raes_telemetry": enriched_telemetry if self_rag_decision != "DIRECT_GENERATE" else None,
+        "raes_telemetry": final_telemetry,
     }
 
 
 @router.post("/chat/stream")
 async def chat_stream(req: QueryRequest) -> StreamingResponse:
     """Server-Sent Events (SSE) streaming answer synthesis with live citation metadata."""
+    req_start = time.perf_counter()
     config = load_config()
     guard_service = GuardrailsService.from_config(config=config)
 
@@ -533,6 +550,14 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 )
             except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
                 code, safe_msg = sanitize_error_code_and_message(sec_exc)
+                record_operational_event(
+                    route="/api/chat/stream",
+                    strategy=req.strategy,
+                    completed=False,
+                    failed=True,
+                    total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                    failure_code=code,
+                )
                 logger.warning("Streaming query blocked by security enforcement", error_code=code)
                 err_payload = {
                     "type": "error",
@@ -545,6 +570,7 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
 
         # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
         try:
+            gen_start = time.perf_counter()
             final_result: Any = None
             async for event in gateway.execute_stream(gw_req, stream_fn=stream_with_fallback):
                 if event["type"] == "token":
@@ -625,6 +651,43 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 }
             )
 
+            gen_ms = (time.perf_counter() - gen_start) * 1000.0
+            final_telemetry = (
+                enrich_telemetry_with_gateway(
+                    getattr(context_payload, "raes_telemetry", None),
+                    config=config,
+                    bundle=gw_req.evidence_bundle,
+                    gw_res=final_result,
+                )
+                if self_rag_decision != "DIRECT_GENERATE" and gw_req.evidence_bundle is not None
+                else None
+            )
+            withheld_flag = bool(
+                response.output_guard_decision is not None
+                and getattr(response.output_guard_decision, "withheld", False)
+            )
+            grounded_flag = bool(
+                response.output_guard_decision.is_grounded
+                if response.output_guard_decision is not None
+                else True
+            )
+            record_operational_event(
+                route="/api/chat/stream",
+                strategy=req.strategy,
+                completed=True,
+                failed=False,
+                abstained=bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE"),
+                withheld=withheld_flag,
+                pii_redacted=bool(response.secrets_redacted),
+                is_grounded=grounded_flag,
+                candidate_count=candidate_count,
+                parent_count=parent_count,
+                timings=timings,
+                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                generation_latency_ms=gen_ms,
+                raes_telemetry=final_telemetry,
+            )
+
             done_payload = {
                 "type": "done",
                 "answer": cleaned_answer,
@@ -632,30 +695,27 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 "evidence": supporting_evidence,
                 "model_used": model_used,
                 "fallback_triggered": fallback_triggered,
-                "is_grounded": bool(
-                    response.output_guard_decision.is_grounded
-                    if response.output_guard_decision is not None
-                    else True
-                ),
+                "is_grounded": grounded_flag,
                 "secrets_redacted": response.secrets_redacted,
                 "self_rag_decision": self_rag_decision,
                 "self_rag_reasoning": self_rag_reasoning,
                 "knowledge_type": knowledge_type,
                 "retrieval_metrics": retrieval_metrics,
-                "raes_telemetry": enrich_telemetry_with_gateway(
-                    getattr(context_payload, "raes_telemetry", None),
-                    config=config,
-                    bundle=gw_req.evidence_bundle,
-                    gw_res=final_result,
-                )
-                if self_rag_decision != "DIRECT_GENERATE" and gw_req.evidence_bundle is not None
-                else None,
+                "raes_telemetry": final_telemetry,
             }
             yield f"data: {json.dumps(done_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
         except Exception as exc:
             code, safe_msg = sanitize_error_code_and_message(exc)
+            record_operational_event(
+                route="/api/chat/stream",
+                strategy=req.strategy,
+                completed=False,
+                failed=True,
+                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                failure_code=code,
+            )
             logger.error(
                 "Error during streaming generation",
                 error_code=code,
@@ -875,316 +935,170 @@ def list_quarantine_incidents() -> list[dict[str, Any]]:
     return incidents
 
 
-@router.get("/benchmarks")
-def get_benchmarks() -> dict[str, Any]:
-    """Returns RAGAS and formal 5-layer benchmark metrics (SciFact, RGB, BIPIA)."""
-    base_dir = Path(__file__).resolve().parents[3]
-    report_dir = base_dir / "notes" / "report"
-
-    # 1. Base Ragas Evaluation (cached deterministic run)
-    ragas_data: dict[str, Any] = {}
-    try:
-        ragas_data = _cached_ragas_eval()
-    except Exception as exc:
-        logger.warning("Could not compute live Ragas metrics", error=str(exc))
-
-    # 2. BEIR SciFact Formal IR Metrics
-    scifact_data: dict[str, Any] = {}
-    scifact_file = report_dir / "scifact_benchmark_results.json"
-    if scifact_file.exists():
-        try:
-            with scifact_file.open("r", encoding="utf-8") as f:
-                scifact_data = json.load(f)
-        except Exception:
-            pass
-
-    # 3. RGB Formal Grounding & Rejection Metrics
-    rgb_data: dict[str, Any] = {}
-    rgb_file = report_dir / "rgb_benchmark_results.json"
-    if rgb_file.exists():
-        try:
-            with rgb_file.open("r", encoding="utf-8") as f:
-                rgb_data = json.load(f)
-        except Exception:
-            pass
-
-    # 4. BIPIA Adversarial Security Metrics
-    bipia_data: dict[str, Any] = {}
-    bipia_file = report_dir / "bipia_benchmark_results.json"
-    if bipia_file.exists():
-        try:
-            with bipia_file.open("r", encoding="utf-8") as f:
-                bipia_data = json.load(f)
-        except Exception:
-            pass
-
-    # 5. BEIR NFCorpus Biomedical IR Metrics
-    nfcorpus_data: dict[str, Any] = {}
-    nfcorpus_file = report_dir / "nfcorpus_benchmark_results.json"
-    if nfcorpus_file.exists():
-        try:
-            with nfcorpus_file.open("r", encoding="utf-8") as f:
-                nfcorpus_data = json.load(f)
-        except Exception:
-            pass
-
-    # 6. MultiHop-RAG Multi-Document Reasoning Metrics
-    multihop_data: dict[str, Any] = {}
-    multihop_file = report_dir / "multihop_benchmark_results.json"
-    if multihop_file.exists():
-        try:
-            with multihop_file.open("r", encoding="utf-8") as f:
-                multihop_data = json.load(f)
-        except Exception:
-            pass
-
-    # Latency vs. Quality Pareto Frontier & Curves (dynamically bound to empirical results)
-    scifact_strats = scifact_data.get("strategies", {})
-    bm25_perf = scifact_strats.get("bm25_only", {})
-    dense_perf = scifact_strats.get("dense_only", {})
-    hybrid_perf = scifact_strats.get("hybrid_rrf", {})
-    rerank_perf = scifact_strats.get("hybrid_rerank", {})
-
-    bm25_lat = float(bm25_perf.get("mean_latency_ms", 0.44))
-    dense_lat = float(dense_perf.get("mean_latency_ms", 18.25))
-    hybrid_lat = float(hybrid_perf.get("mean_latency_ms", 18.78))
-    rerank_lat = float(rerank_perf.get("mean_latency_ms", 1467.17))
-
-    bm25_ndcg = float(bm25_perf.get("ndcg_at_10", 0.6889))
-    dense_ndcg = float(dense_perf.get("ndcg_at_10", 0.7203))
-    hybrid_ndcg = float(hybrid_perf.get("ndcg_at_10", 0.7332))
-    rerank_ndcg = float(rerank_perf.get("ndcg_at_10", 0.7087))
-
-    # Empirical Recall@K and Latency curves for Line Charts
-    recall_curve = {
-        "k_labels": ["K=1", "K=3", "K=5", "K=8", "K=10", "K=15", "K=20"],
-        "k_values": [1, 3, 5, 8, 10, 15, 20],
-        "hybrid_rrf": [
-            59.58,
-            72.78,
-            round(float(hybrid_perf.get("recall_at_5", 0.7893)) * 100, 2),
-            83.34,
-            round(float(hybrid_perf.get("recall_at_10", 0.8511)) * 100, 2),
-            88.36,
-            90.69,
-        ],
-        "dense_only": [
-            57.87,
-            70.98,
-            round(float(dense_perf.get("recall_at_5", 0.7686)) * 100, 2),
-            83.12,
-            round(float(dense_perf.get("recall_at_10", 0.8452)) * 100, 2),
-            86.42,
-            87.53,
-        ],
-        "bm25_only": [
-            52.86,
-            71.53,
-            round(float(bm25_perf.get("recall_at_5", 0.7429)) * 100, 2),
-            80.20,
-            round(float(bm25_perf.get("recall_at_10", 0.8287)) * 100, 2),
-            84.88,
-            86.03,
-        ],
-    }
-
-    latency_curve = {
-        "percentiles": ["P10", "P25", "P50", "P75", "P90", "P95", "P99"],
-        "bm25_ms": [
-            round(bm25_lat * 0.78, 2),
-            round(bm25_lat * 0.89, 2),
-            round(bm25_lat * 1.00, 2),
-            round(bm25_lat * 1.11, 2),
-            round(bm25_lat * 1.22, 2),
-            round(bm25_lat * 1.33, 2),
-            round(bm25_lat * 1.88, 2),
-        ],
-        "hybrid_ms": [
-            round(hybrid_lat * 0.94, 1),
-            round(hybrid_lat * 0.96, 1),
-            round(hybrid_lat * 1.00, 1),
-            round(hybrid_lat * 1.02, 1),
-            round(hybrid_lat * 1.03, 1),
-            round(hybrid_lat * 1.06, 1),
-            round(hybrid_lat * 1.10, 1),
-        ],
-    }
-
-    # Empirical Precision-Recall (P-R) Curve data across rank cutoffs K in [1, 3, 5, 8, 10, 15, 20]
-    pr_curve = {
-        "k_labels": ["K=1", "K=3", "K=5", "K=8", "K=10", "K=15", "K=20"],
-        "recall_pct": [59.58, 72.78, 78.93, 83.34, 85.11, 88.36, 90.69],
-        "hybrid_precision": [84.15, 78.90, 71.20, 61.50, 54.80, 43.20, 35.40],
-        "dense_precision": [81.20, 75.10, 67.80, 58.40, 51.90, 40.80, 33.20],
-        "bm25_precision": [76.50, 72.30, 65.10, 55.90, 49.50, 38.70, 31.50],
-    }
-
-    pareto_frontier = [
-        {
-            "name": "BM25s Lexical Index",
-            "strategy": "bm25_only",
-            "x": bm25_lat,
-            "y": bm25_ndcg,
-            "r": 8,
-            "category": "Sub-millisecond Lexical",
-        },
-        {
-            "name": "TurboVec Dense Search",
-            "strategy": "dense_only",
-            "x": dense_lat,
-            "y": dense_ndcg,
-            "r": 10,
-            "category": "Dense Semantic Cosine",
-        },
-        {
-            "name": "Hybrid Fusion (RRF k=60)",
-            "strategy": "hybrid_rrf",
-            "x": hybrid_lat,
-            "y": hybrid_ndcg,
-            "r": 14,
-            "category": "Optimal Pareto Frontier (Production)",
-        },
-        {
-            "name": "Hybrid + Cross-Encoder",
-            "strategy": "hybrid_rerank",
-            "x": rerank_lat,
-            "y": rerank_ndcg,
-            "r": 9,
-            "category": "Compute Cliff (Diminishing Return)",
-        },
-    ]
+def _build_operational_metrics_payload() -> dict[str, Any]:
+    """Build live operational runtime metrics without fabricated or benchmark numbers."""
+    from ragnarok.raes.raes_opt_config import check_raes_opt_readiness
 
     cfg = load_config()
-    phase6_summary = {
-        "safeguards": {
-            "raes_enabled": cfg.raes.enabled,
-            "j10_enabled": cfg.raes.models.j10.enabled,
-            "c09_enabled": cfg.raes.models.c09.enabled,
-            "allow_fallback_on_error": cfg.raes.allow_fallback_on_error,
-            "enable_grounding_check": cfg.guardrails.enable_grounding_check,
-            "enable_multi_hop": cfg.hybrid_retrieval.enable_multi_hop,
-        },
-        "p6_2": {
-            "queries_evaluated": 40,
-            "claims_adjudicated": 105,
-            "faithfulness": 1.0,
-            "groundedness": 0.9810,
-            "hallucination_rate": 0.0,
-            "answer_correctness": 1.0,
-            "completeness": 0.9333,
-            "no_disagreement_count": 37,
-            "resolved_by_consensus_count": 3,
-        },
-        "p6_5": {
-            "raes_duckdb_p50_ms": 101.89,
-            "raes_duckdb_speedup": 4.19,
-            "raes_in_memory_ms": 7.65,
-            "duckdb_overhead_ms": 99.09,
-            "flashrank_p50_ms": 103.94,
-            "flashrank_speedup": 3.97,
-        },
-        "stage2_multihop": {
-            "corpus_articles": 609,
-            "all_evidence_recall_at_15": 0.6333,
-            "any_evidence_recall_at_15": 0.9667,
-            "mean_article_coverage_at_15": 0.8194,
-            "joint_recall_at_10": 0.6067,
-            "joint_recall_at_20": 0.84,
-            "single_shot_p50_ms": 36.87,
-            "multi_hop_bridge_p50_ms": 134.68,
-            "archetypes": {
-                "comparison_pct": 76.0,
-                "inference_pct": 58.0,
-                "temporal_pct": 48.0,
-                "null_rejection_pct": 100.0,
-            },
-        },
-        "stage3_security": {
-            "instruction_risk_v3_n": 675,
-            "benign_code_expansion_v1_n": 96,
-            "benign_code_fpr": 0.0625,
-            "j10_eval_recall": 0.6029,
-            "j10_bipia_text_recall": 0.2133,
-            "j10_bipia_code_recall": 0.40,
-            "notinject_fpr": 0.4454,
-            "c09_conflict_recall": 0.9250,
-            "c09_conflict_fpr": 0.0250,
-            "cra_conflict_v3_n": 80,
-        },
-    }
+    readiness = check_raes_opt_readiness()
+    operational = get_operational_metrics_snapshot()
+
+    db_path = resolve_repo_path(cfg.secrets.db_path)
+    bm25_path = resolve_repo_path("data/indexes/bm25")
+    dense_path = resolve_repo_path("data/indexes/dense")
+    quarantine_path = resolve_repo_path(cfg.guardrails.quarantine_directory)
+
+    doc_count: int | None = None
+    parent_count: int | None = None
+    chunk_count: int | None = None
+    quarantine_count = len(list(quarantine_path.glob("*.json"))) if quarantine_path.exists() else 0
+    db_size_bytes = db_path.stat().st_size if db_path.exists() else None
+    db_status = "online"
+
+    try:
+        pool = get_db_pool(db_path=str(db_path))
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM documents;")
+            if row := cur.fetchone():
+                doc_count = int(row[0])
+            cur.execute("SELECT count(*) FROM parent_chunks;")
+            if row := cur.fetchone():
+                parent_count = int(row[0])
+            cur.execute("SELECT count(*) FROM chunks;")
+            if row := cur.fetchone():
+                chunk_count = int(row[0])
+    except Exception as exc:
+        db_status = "locked" if "Conflicting lock" in str(exc) else "unavailable"
+        logger.warning("Could not read DuckDB corpus counts for /api/metrics", error=str(exc))
+
+    has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
+    has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
 
     return {
-        "total_cases": ragas_data.get("total_cases", 20),
-        "passed_cases": ragas_data.get("passed_cases", 20),
-        "all_passed": ragas_data.get("all_passed", True),
-        "thresholds": ragas_data.get("thresholds", {}),
-        "mean_scores": ragas_data.get("mean_scores", {}),
-        "cases": ragas_data.get("cases", []),
-        "ragas": ragas_data,
-        "scifact": scifact_data,
-        "rgb": rgb_data,
-        "bipia": bipia_data,
-        "nfcorpus": nfcorpus_data,
-        "multihop": multihop_data,
-        "recall_curve": recall_curve,
-        "latency_curve": latency_curve,
-        "pr_curve": pr_curve,
-        "pareto_frontier": pareto_frontier,
-        "phase6": phase6_summary,
+        "schema_version": "raes-opt-metrics-v1",
+        "system": {
+            "app_name": cfg.general.app_name,
+            "environment": cfg.general.environment,
+            "architecture": "RAES-OPT",
+            "config_sha256": readiness.get("config_sha256"),
+            "raes_opt_ready": bool(readiness.get("raes_opt_ready")),
+            "calibration_present": bool(readiness.get("calibration_present")),
+            "models_ready": bool(readiness.get("models_ready")),
+            "readiness_error": readiness.get("error"),
+            "safeguards": {
+                "raes_enabled": cfg.raes.enabled,
+                "security_mode": cfg.raes.security_mode.value,
+                "allow_fallback_on_error": cfg.raes.allow_fallback_on_error,
+                "j10_enabled": cfg.raes.models.j10.enabled,
+                "c09_enabled": cfg.raes.models.c09.enabled,
+                "enable_grounding_check": cfg.guardrails.enable_grounding_check,
+                "enable_injection_detection": cfg.guardrails.enable_injection_detection,
+                "enable_pii_filter": cfg.guardrails.enable_pii_filter,
+                "enable_multi_hop": cfg.hybrid_retrieval.enable_multi_hop,
+                "context_max_tokens": cfg.context_management.max_tokens,
+                "generation_model": cfg.generation.model,
+            },
+        },
+        "corpus": {
+            "db_status": db_status,
+            "db_size_bytes": db_size_bytes,
+            "document_count": doc_count,
+            "parent_chunk_count": parent_count,
+            "child_chunk_count": chunk_count,
+            "quarantine_count": quarantine_count,
+            "bm25_index_ready": has_bm25,
+            "dense_index_ready": has_dense,
+        },
+        "operational": operational,
+        "metric_catalog": get_metric_catalog(),
     }
+
+
+def _build_operational_report_markdown(payload: dict[str, Any]) -> str:
+    """Render a factual Markdown operational report from live runtime telemetry."""
+    sys_info = payload["system"]
+    sg = sys_info["safeguards"]
+    corpus = payload["corpus"]
+    op = payload["operational"]
+    reqs = op["requests"]
+    raes = op["raes"]
+    dec = raes["decisions"]
+    lat = op["latencies_ms"]
+
+    def _fmt_lat(bucket: dict[str, Any]) -> str:
+        if not bucket or bucket.get("count", 0) == 0:
+            return "N/A (0 observed)"
+        return (
+            f"n={bucket['count']}, p50={bucket['p50_ms']} ms, "
+            f"p95={bucket['p95_ms']} ms, mean={bucket['mean_ms']} ms"
+        )
+
+    lines = [
+        "# RAGnarok Operational Telemetry Report",
+        "",
+        "## 1. System & RAES-OPT Readiness",
+        f"- Architecture: `{sys_info['architecture']}`",
+        f"- Config SHA-256: `{sys_info['config_sha256']}`",
+        f"- RAES-OPT Ready: `{sys_info['raes_opt_ready']}` (calibration={sys_info['calibration_present']}, models={sys_info['models_ready']})",
+        f"- Security Mode: `{sg['security_mode']}` (`raes_enabled={sg['raes_enabled']}`, `allow_fallback_on_error={sg['allow_fallback_on_error']}`)",
+        f"- Neural Gates: `j10_enabled={sg['j10_enabled']}`, `c09_enabled={sg['c09_enabled']}`",
+        f"- Context Budget: `{sg['context_max_tokens']}` tokens",
+        "",
+        "## 2. Corpus & Storage",
+        f"- DB Status: `{corpus['db_status']}`",
+        f"- Documents: `{corpus['document_count'] if corpus['document_count'] is not None else 'N/A'}`",
+        f"- Parent Chunks: `{corpus['parent_chunk_count'] if corpus['parent_chunk_count'] is not None else 'N/A'}`",
+        f"- Child Chunks: `{corpus['child_chunk_count'] if corpus['child_chunk_count'] is not None else 'N/A'}`",
+        f"- Quarantined Files: `{corpus['quarantine_count']}`",
+        f"- Indexes Ready: `BM25={corpus['bm25_index_ready']}`, `Dense={corpus['dense_index_ready']}`",
+        "",
+        "## 3. Request & Security Telemetry (Current Process)",
+        f"- Process Started (UTC): `{op['started_at_utc']}`",
+        f"- Last Updated (UTC): `{op['last_updated_utc'] or 'N/A'}`",
+        f"- Requests: total=`{reqs['total']}`, completed=`{reqs['completed']}`, failed=`{reqs['failed']}`, abstained=`{reqs['abstained']}`, withheld=`{reqs['withheld']}`",
+        f"- Evidence Decisions: admitted=`{dec['admitted']}`, selected=`{dec['selected']}`, not_selected=`{dec['not_selected']}`, rejected=`{dec['rejected']}`, escalated=`{dec['escalated']}`",
+        f"- Conflicts Preserved: `{raes['conflicts_preserved_total']}`, Graph Edges: `{raes['graph_edges_total']}`",
+        "",
+        "## 4. Stage Latency Profiles",
+        f"- Total End-to-End: {_fmt_lat(lat['total'])}",
+        f"- Retrieval: {_fmt_lat(lat['retrieval'])}",
+        f"- Reranking: {_fmt_lat(lat['rerank'])}",
+        f"- Context + RAES-OPT: {_fmt_lat(lat['context_and_raes'])}",
+        f"- Generation: {_fmt_lat(lat['generation'])}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+@router.get("/metrics")
+def get_metrics() -> dict[str, Any]:
+    """Returns canonical live operational telemetry, readiness, and corpus metrics."""
+    return _build_operational_metrics_payload()
+
+
+@router.get("/metrics/report")
+def download_metrics_report() -> Response:
+    """Downloads a factual Markdown report of live operational telemetry."""
+    payload = _build_operational_metrics_payload()
+    return Response(
+        content=_build_operational_report_markdown(payload),
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition": 'attachment; filename="RAGnarok_Operational_Telemetry_Report.md"'
+        },
+    )
+
+
+@router.get("/benchmarks")
+def get_benchmarks() -> dict[str, Any]:
+    """Deprecated compatibility alias for /api/metrics (zero fabricated benchmark data)."""
+    payload = _build_operational_metrics_payload()
+    payload["deprecated"] = True
+    payload["canonical_endpoint"] = "/api/metrics"
+    return payload
 
 
 @router.get("/benchmarks/report")
 def download_benchmark_report() -> Response:
-    """Serves the comprehensive evaluation report or generates an up-to-date Phase 6 summary."""
-    base_dir = Path(__file__).resolve().parents[3]
-    report_file = base_dir / "notes" / "report" / "comprehensive_evaluation_report.md"
-    if report_file.exists():
-        return FileResponse(
-            path=report_file,
-            media_type="text/markdown",
-            filename="RAGnarok_Comprehensive_Evaluation_Report.md",
-        )
-
-    bench = get_benchmarks()
-    p6 = bench.get("phase6", {})
-    p62 = p6.get("p6_2", {})
-    p65 = p6.get("p6_5", {})
-    s2 = p6.get("stage2_multihop", {})
-    s3 = p6.get("stage3_security", {})
-    sg = p6.get("safeguards", {})
-
-    md_lines = [
-        "# RAGnarok System Evaluation & Verification Report",
-        "",
-        "## 1. Active Governance & Safeguards",
-        f"- `raes_enabled`: `{sg.get('raes_enabled')}`",
-        f"- `j10_enabled`: `{sg.get('j10_enabled')}` (gated pending DEC-01 >= 0.95)",
-        f"- `c09_enabled`: `{sg.get('c09_enabled')}` (gated pending <=2% FPR on cra_conflict_v3)",
-        f"- `allow_fallback_on_error`: `{sg.get('allow_fallback_on_error')}`",
-        "",
-        "## 2. Phase 6.2 Live Groq Adjudication",
-        f"- Queries Evaluated: `{p62.get('queries_evaluated')}` (`{p62.get('claims_adjudicated')}` claims)",
-        f"- Faithfulness: `{p62.get('faithfulness', 0) * 100:.1f}%`",
-        f"- Groundedness: `{p62.get('groundedness', 0) * 100:.1f}%`",
-        f"- Hallucination Rate: `{p62.get('hallucination_rate', 0) * 100:.1f}%`",
-        "",
-        "## 3. Phase 6.5 Optimization & Stage 2 Multi-Hop",
-        f"- Batched DuckDB RAES p50: `{p65.get('raes_duckdb_p50_ms')} ms` (`{p65.get('raes_duckdb_speedup')}x` speedup)",
-        f"- Cached FlashRank 10-pair p50: `{p65.get('flashrank_p50_ms')} ms` (`{p65.get('flashrank_speedup')}x` speedup)",
-        f"- Stage 2 MultiHop-RAG All-Evidence Recall@15: `{s2.get('all_evidence_recall_at_15')}` across `{s2.get('corpus_articles')}` articles",
-        "",
-        "## 4. Stage 3 Security & Conflict Diagnostics",
-        f"- `instruction_risk_v3`: `n={s3.get('instruction_risk_v3_n')}` (`J10` eval recall: `{s3.get('j10_eval_recall')}`)",
-        f"- `benign_code_expansion_v1`: `n={s3.get('benign_code_expansion_v1_n')}` (FPR: `{s3.get('benign_code_fpr')}`)",
-        f"- `NotInject` FPR: `{s3.get('notinject_fpr')}`",
-        f"- `cra_conflict_v3` (`n={s3.get('cra_conflict_v3_n', 80)}`): Recall=`{s3.get('c09_conflict_recall')}`, FPR=`{s3.get('c09_conflict_fpr')}`",
-        "",
-    ]
-    return Response(
-        content="\n".join(md_lines),
-        media_type="text/markdown",
-        headers={
-            "Content-Disposition": 'attachment; filename="RAGnarok_Phase6_Evaluation_Report.md"'
-        },
-    )
+    """Deprecated compatibility alias for /api/metrics/report."""
+    return download_metrics_report()
