@@ -35,6 +35,12 @@
 - Added `check_raes_opt_readiness()` in `src/ragnarok/raes/raes_opt_config.py` and fixed `effective_query` binding in `src/ragnarok/cli/main.py`.
 - Verified end-to-end production integration, fail-closed dependency handling, concurrent query isolation, and fixture equivalence (`48/48` tests passed).
 
+## Phase 5.5 — Final System Corrections & Validation Closure (2026-12-18)
+- Added unified `inspect_corpus_and_index_health()` in `src/ragnarok/storage/database.py` and wired it into `/api/stats`, `/api/metrics`, and `rag stats` so missing, locked, invalid-schema, and `isolated_blocked` databases are explicitly reported with `None`/`N/A` counts (never `0`) and BM25/Dense index artifacts are validated.
+- Upgraded `OperationalMetricsStore` (`src/ragnarok/core/telemetry.py`) and FastAPI `/api/query` + `/api/chat/stream` to track `received`, `in_progress`, mutually exclusive `terminal_outcomes`, streaming cancellation, and `empty_context_abstained` vs `model_abstained`.
+- Hardened strict SHA-256 manifest validation in `RAGnarok-Research/scripts/reconciliation/reconcile_final_evaluation.py` (schema, required cohorts/artifacts, hex SHA-256, path-traversal, duplicate keys) and added 10 regression tests in `RAGnarok-Research/tests/test_manifest_validation.py`.
+- Synchronized `notes/system/api.md`, `notes/system/storage_index.md`, `notes/developer/testing.md`, `notes/CHANGELOG.md`, and refreshed Playwright UI screenshots.
+
 ## Phase 5 — Operational Telemetry, Interface Synchronization & Provenance Closure (2026-12-17)
 - Added thread-safe `OperationalMetricsStore` and canonical metric catalog in `src/ragnarok/core/telemetry.py` (`N/A` for unobserved latencies, zero fabricated defaults).
 - Wired live operational telemetry recording into `POST /api/query` and `POST /api/chat/stream`, added `GET /api/metrics` and `GET /api/metrics/report`, and replaced hardcoded Phase 6 benchmark payloads on `/api/benchmarks` with a deprecated compatibility alias.

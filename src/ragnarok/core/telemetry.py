@@ -247,29 +247,39 @@ def _compute_latency_stats(samples: list[float]) -> dict[str, float | int | None
     }
 
 
+TERMINAL_OUTCOMES = (
+    "completed",
+    "input_guard_rejected",
+    "raes_rejected",
+    "gateway_rejected",
+    "provider_failed",
+    "cancelled",
+    "internal_failed",
+)
+
+
 def get_metric_catalog() -> list[dict[str, str]]:
     """Canonical operational metric catalog for API, CLI, and Metrics UI."""
     return [
-        {"id": "requests.total", "section": "service_overview", "unit": "count", "description": "Total query/chat requests recorded by this process."},
-        {"id": "requests.completed", "section": "service_overview", "unit": "count", "description": "Requests that completed without unhandled failure."},
-        {"id": "requests.failed", "section": "service_overview", "unit": "count", "description": "Requests blocked or failed during execution."},
-        {"id": "requests.abstained", "section": "service_overview", "unit": "count", "description": "Requests resulting in empty-context or model abstention."},
-        {"id": "requests.withheld", "section": "gateway_guardrails", "unit": "count", "description": "Responses withheld by Output Guard or grounding checks."},
-        {"id": "latency.total_ms", "section": "latency_profiles", "unit": "ms", "description": "End-to-end request latency distribution (p50/p95/mean)."},
-        {"id": "latency.retrieval_ms", "section": "latency_profiles", "unit": "ms", "description": "Hybrid/dense/lexical retrieval stage latency distribution."},
-        {"id": "latency.rerank_ms", "section": "latency_profiles", "unit": "ms", "description": "Cross-encoder reranking stage latency distribution."},
-        {"id": "latency.context_ms", "section": "latency_profiles", "unit": "ms", "description": "Context expansion + RAES-OPT screening/optimization latency."},
-        {"id": "latency.generation_ms", "section": "latency_profiles", "unit": "ms", "description": "Gateway-verified LLM generation latency distribution."},
-        {"id": "raes.enforcement", "section": "raes_security", "unit": "count", "description": "Counts by enforcement_status (RAES_ENFORCED, RAES_DEGRADED, FALLBACK_UNVERIFIED, NON_RAES)."},
-        {"id": "raes.decisions", "section": "raes_security", "unit": "count", "description": "Cumulative evidence decisions (admitted, selected, not_selected, rejected, escalated)."},
-        {"id": "raes.conflicts_preserved", "section": "raes_security", "unit": "count", "description": "Total conflict pairs preserved by the evidence optimizer."},
-        {"id": "gateway.registry_verification", "section": "gateway_guardrails", "unit": "count", "description": "Gateway EvidenceRegistry verification outcomes (VERIFIED, UNVERIFIED, SKIPPED_EMPTY)."},
-        {"id": "guardrails.redactions", "section": "gateway_guardrails", "unit": "count", "description": "Requests where PII/secret redaction or output withholding occurred."},
+        {"id": "requests.received", "section": "request_lifecycle", "unit": "count", "scope": "process_local", "source": "API /query & /chat/stream", "unavailable_semantics": "0 observed", "description": "Total in-scope requests received by this process."},
+        {"id": "requests.in_progress", "section": "request_lifecycle", "unit": "gauge", "scope": "process_local", "source": "API /query & /chat/stream", "unavailable_semantics": "0 observed", "description": "Requests currently executing in this process."},
+        {"id": "requests.terminal_outcomes", "section": "request_lifecycle", "unit": "count", "scope": "process_local", "source": "API /query & /chat/stream", "unavailable_semantics": "0 observed", "description": "Mutually exclusive terminal outcomes (completed, input_guard_rejected, raes_rejected, gateway_rejected, provider_failed, cancelled, internal_failed)."},
+        {"id": "requests.secondary_flags", "section": "guardrails", "unit": "count", "scope": "process_local", "source": "Pipeline + Gateway + OutputGuard", "unavailable_semantics": "0 observed", "description": "Independent secondary flags: empty_context_abstained, model_abstained, withheld, pii_redacted, fallback_unverified."},
+        {"id": "latency.total_ms", "section": "performance", "unit": "ms", "scope": "process_local_rolling_500", "source": "API route timer", "unavailable_semantics": "None -> N/A when count=0", "description": "End-to-end request latency distribution (p50/p95/mean) over last 500 samples."},
+        {"id": "latency.retrieval_ms", "section": "performance", "unit": "ms", "scope": "process_local_rolling_500", "source": "Retrieval pipeline", "unavailable_semantics": "None -> N/A when count=0", "description": "Hybrid/dense/lexical retrieval stage latency distribution."},
+        {"id": "latency.rerank_ms", "section": "performance", "unit": "ms", "scope": "process_local_rolling_500", "source": "Cross-encoder reranker", "unavailable_semantics": "None -> N/A when count=0", "description": "Cross-encoder reranking stage latency distribution."},
+        {"id": "latency.context_ms", "section": "performance", "unit": "ms", "scope": "process_local_rolling_500", "source": "Context + RAES-OPT", "unavailable_semantics": "None -> N/A when count=0", "description": "Context expansion + RAES-OPT screening/optimization latency."},
+        {"id": "latency.generation_ms", "section": "performance", "unit": "ms", "scope": "process_local_rolling_500", "source": "UniversalGenerationGateway", "unavailable_semantics": "None -> N/A when count=0", "description": "Gateway-verified LLM generation latency distribution."},
+        {"id": "raes.enforcement", "section": "raes_security", "unit": "count", "scope": "process_local", "source": "RAES-OPT orchestrator", "unavailable_semantics": "0 observed", "description": "Counts by enforcement_status (RAES_ENFORCED, RAES_DEGRADED, FALLBACK_UNVERIFIED, NON_RAES)."},
+        {"id": "raes.decisions", "section": "raes_security", "unit": "count", "scope": "process_local", "source": "RAES-OPT eligibility", "unavailable_semantics": "0 observed", "description": "Cumulative evidence decisions (admitted, selected, not_selected, rejected, escalated)."},
+        {"id": "raes.conflicts_preserved", "section": "evidence_optimization", "unit": "count", "scope": "process_local", "source": "EvidenceOptimizer", "unavailable_semantics": "0 observed", "description": "Total conflict pairs preserved and graph edges constructed."},
+        {"id": "gateway.registry_verification", "section": "gateway", "unit": "count", "scope": "process_local", "source": "UniversalGenerationGateway", "unavailable_semantics": "0 observed", "description": "Gateway EvidenceRegistry verification outcomes (VERIFIED, UNVERIFIED, SKIPPED_EMPTY)."},
+        {"id": "runtime.health", "section": "runtime_health", "unit": "state", "scope": "live_inspection", "source": "DuckDB + Index + RAES readiness", "unavailable_semantics": "None -> N/A (never 0)", "description": "Authoritative DuckDB status, corpus counts, BM25/Dense index readiness, and RAES-OPT readiness."},
     ]
 
 
 class OperationalMetricsStore:
-    """Thread-safe, process-local operational telemetry store with zero fabricated defaults."""
+    """Thread-safe, process-local operational telemetry store with mutually exclusive terminal outcomes."""
 
     def __init__(self, *, max_samples: int = 500, max_recent: int = 20) -> None:
         self._lock = threading.Lock()
@@ -281,10 +291,11 @@ class OperationalMetricsStore:
         with self._lock:
             self._started_at_utc = datetime.now(timezone.utc).isoformat()
             self._last_updated_utc: str | None = None
-            self._requests_total = 0
-            self._requests_completed = 0
-            self._requests_failed = 0
-            self._requests_abstained = 0
+            self._requests_received = 0
+            self._requests_in_progress = 0
+            self._terminal_outcomes: dict[str, int] = {k: 0 for k in TERMINAL_OUTCOMES}
+            self._empty_context_abstained = 0
+            self._model_abstained = 0
             self._requests_withheld = 0
             self._requests_fallback = 0
             self._strategy_counts: dict[str, int] = {}
@@ -314,14 +325,22 @@ class OperationalMetricsStore:
             self._generation_ms: deque[float] = deque(maxlen=self._max_samples)
             self._recent_events: deque[dict[str, Any]] = deque(maxlen=self._max_recent)
 
+    def begin_request(self) -> None:
+        with self._lock:
+            self._requests_received += 1
+            self._requests_in_progress += 1
+
     def record_event(
         self,
         *,
         route: str,
         strategy: str | None = None,
+        terminal_outcome: str | None = None,
         completed: bool = True,
         failed: bool = False,
         abstained: bool = False,
+        empty_context_abstained: bool | None = None,
+        model_abstained: bool = False,
         withheld: bool = False,
         pii_redacted: bool = False,
         is_grounded: bool | None = None,
@@ -332,17 +351,28 @@ class OperationalMetricsStore:
         generation_latency_ms: float | None = None,
         raes_telemetry: dict[str, Any] | None = None,
         failure_code: str | None = None,
+        from_in_progress: bool = False,
     ) -> None:
         now_utc = datetime.now(timezone.utc).isoformat()
+        if terminal_outcome is None:
+            outcome = "completed" if (completed and not failed) else "internal_failed"
+        else:
+            outcome = terminal_outcome if terminal_outcome in self._terminal_outcomes else "internal_failed"
+
+        is_empty_ctx = bool(abstained) if empty_context_abstained is None else bool(empty_context_abstained)
+
         with self._lock:
             self._last_updated_utc = now_utc
-            self._requests_total += 1
-            if completed and not failed:
-                self._requests_completed += 1
-            if failed:
-                self._requests_failed += 1
-            if abstained:
-                self._requests_abstained += 1
+            if from_in_progress and self._requests_in_progress > 0:
+                self._requests_in_progress -= 1
+            else:
+                self._requests_received += 1
+
+            self._terminal_outcomes[outcome] += 1
+            if is_empty_ctx:
+                self._empty_context_abstained += 1
+            if model_abstained:
+                self._model_abstained += 1
             if withheld:
                 self._requests_withheld += 1
             if pii_redacted:
@@ -421,8 +451,9 @@ class OperationalMetricsStore:
                     "timestamp_utc": now_utc,
                     "route": route,
                     "strategy": strat_key,
-                    "completed": bool(completed and not failed),
-                    "abstained": bool(abstained),
+                    "terminal_outcome": outcome,
+                    "completed": outcome == "completed",
+                    "abstained": bool(is_empty_ctx or model_abstained),
                     "withheld": bool(withheld),
                     "enforcement_status": enf_status,
                     "registry_verification": reg_status,
@@ -437,14 +468,28 @@ class OperationalMetricsStore:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            failed_total = (
+                self._terminal_outcomes["input_guard_rejected"]
+                + self._terminal_outcomes["raes_rejected"]
+                + self._terminal_outcomes["gateway_rejected"]
+                + self._terminal_outcomes["provider_failed"]
+                + self._terminal_outcomes["cancelled"]
+                + self._terminal_outcomes["internal_failed"]
+            )
             return {
+                "scope": "process_local",
                 "started_at_utc": self._started_at_utc,
                 "last_updated_utc": self._last_updated_utc,
                 "requests": {
-                    "total": self._requests_total,
-                    "completed": self._requests_completed,
-                    "failed": self._requests_failed,
-                    "abstained": self._requests_abstained,
+                    "total": self._requests_received,
+                    "received": self._requests_received,
+                    "in_progress": self._requests_in_progress,
+                    "completed": self._terminal_outcomes["completed"],
+                    "failed": failed_total,
+                    "terminal_outcomes": dict(self._terminal_outcomes),
+                    "abstained": self._empty_context_abstained + self._model_abstained,
+                    "empty_context_abstained": self._empty_context_abstained,
+                    "model_abstained": self._model_abstained,
                     "withheld": self._requests_withheld,
                     "fallback_unverified": self._requests_fallback,
                 },
@@ -484,6 +529,11 @@ class OperationalMetricsStore:
 
 
 _OPERATIONAL_METRICS = OperationalMetricsStore()
+
+
+def begin_operational_request() -> None:
+    """Mark an in-scope request as received and in-progress in the process-local store."""
+    _OPERATIONAL_METRICS.begin_request()
 
 
 def record_operational_event(**kwargs: Any) -> None:

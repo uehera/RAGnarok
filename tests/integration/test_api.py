@@ -100,17 +100,17 @@ def test_api_quarantine_endpoint() -> None:
 
 
 def test_api_benchmarks_endpoint() -> None:
-    """Verifies GET /api/benchmarks computes RAGAS formal evaluation metrics."""
+    """Verifies GET /api/benchmarks is a deprecated compatibility alias for /api/metrics."""
     response = client.get("/api/benchmarks")
     assert response.status_code == 200
     data = response.json()
-    assert "total_cases" in data
-    assert "thresholds" in data
-    assert "mean_scores" in data
-    assert "cases" in data
-    assert len(data["cases"]) > 0
-    assert "pr_curve" in data
-    assert "pareto_frontier" in data
+    assert data.get("deprecated") is True
+    assert data.get("canonical_endpoint") == "/api/metrics"
+    assert data["schema_version"] == "raes-opt-metrics-v1"
+    assert "system" in data
+    assert "corpus" in data
+    assert "operational" in data
+    assert "metric_catalog" in data
 
 
 def test_api_query_guardrail_refusal() -> None:

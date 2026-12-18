@@ -782,43 +782,32 @@ def stats_command() -> None:
 
     try:
         from ragnarok.cli.visuals import render_stats_dashboard
-        from ragnarok.core.config import load_config
+        from ragnarok.core.config import load_config, resolve_repo_path
+        from ragnarok.storage.database import inspect_corpus_and_index_health
 
         config = load_config()
+        bm25_path = resolve_repo_path("data/indexes/bm25")
+        dense_path = resolve_repo_path("data/indexes/dense")
+        health = inspect_corpus_and_index_health(
+            db_path=resolve_repo_path(config.secrets.db_path),
+            bm25_path=bm25_path,
+            dense_path=dense_path,
+            quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
+        )
+        if health["db_status"] != "online":
+            console.print(
+                f"[yellow]Database status ({health['db_status']}): {health['db_error']}[/yellow]"
+            )
 
-        # Query database stats
-        db_stats: dict[str, int] = {
-            "documents": 0,
-            "parent_chunks": 0,
-            "chunks": 0,
-            "jobs_completed": 0,
-            "jobs_failed": 0,
+        db_stats: dict[str, int | str | None] = {
+            "documents": health["document_count"],
+            "parent_chunks": health["parent_chunk_count"],
+            "chunks": health["child_chunk_count"],
+            "jobs_completed": health["jobs_completed"],
+            "jobs_failed": health["jobs_failed"],
+            "db_status": health["db_status"],
         }
 
-        try:
-            from ragnarok.storage.database import DatabasePool
-
-            pool = DatabasePool(db_path=config.secrets.db_path)
-            with pool.connection() as conn, conn.cursor() as cur:
-                for table_name in ["documents", "parent_chunks", "chunks"]:
-                    cur.execute(f"SELECT COUNT(*) FROM {table_name};")
-                    row = cur.fetchone()
-                    if row:
-                        db_stats[table_name] = row[0]
-
-                cur.execute("SELECT COUNT(*) FROM processing_jobs WHERE stage = 'completed';")
-                row = cur.fetchone()
-                if row:
-                    db_stats["jobs_completed"] = row[0]
-
-                cur.execute("SELECT COUNT(*) FROM processing_jobs WHERE stage = 'failed';")
-                row = cur.fetchone()
-                if row:
-                    db_stats["jobs_failed"] = row[0]
-        except Exception as db_err:
-            console.print(f"[yellow]Database stats unavailable: {db_err}[/yellow]")
-
-        # Compute index file sizes
         def dir_size_mb(dir_path: Path) -> float:
             total = 0
             if dir_path.exists():
@@ -827,30 +816,22 @@ def stats_command() -> None:
                         total += f.stat().st_size
             return total / (1024 * 1024)
 
-        bm25_path = Path("data/indexes/bm25")
-        dense_path = Path("data/indexes/dense")
-
+        child_cnt = health["child_chunk_count"]
         index_stats: dict[str, Any] = {
-            "bm25_terms": db_stats.get("chunks", 0),
+            "bm25_terms": child_cnt if child_cnt is not None else "N/A",
             "bm25_size_mb": dir_size_mb(bm25_path),
-            "dense_vectors": db_stats.get("chunks", 0),
+            "bm25_ready": health["bm25_index_ready"],
+            "dense_vectors": child_cnt if child_cnt is not None else "N/A",
             "dense_dim": config.dense_retrieval.vector_dimension,
             "dense_size_mb": dir_size_mb(dense_path),
-            "db_size_mb": 0.0,
-            "quarantined_files": (
-                len(list(Path(config.guardrails.quarantine_directory).glob("*.json")))
-                if Path(config.guardrails.quarantine_directory).exists()
-                else 0
+            "dense_ready": health["dense_index_ready"],
+            "db_size_mb": (
+                health["db_size_bytes"] / (1024 * 1024)
+                if health["db_size_bytes"] is not None
+                else 0.0
             ),
+            "quarantined_files": health["quarantine_count"],
         }
-
-        # Attempt to get DuckDB file size
-        try:
-            db_file = Path(config.secrets.db_path)
-            if db_file.exists():
-                index_stats["db_size_mb"] = db_file.stat().st_size / (1024 * 1024)
-        except Exception:
-            pass
 
         render_stats_dashboard(
             db_stats=db_stats,

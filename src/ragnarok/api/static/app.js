@@ -1954,11 +1954,12 @@ document.addEventListener("DOMContentLoaded", () => {
     // Section 2: Corpus & Index Health
     const corpusTbody = document.getElementById("metricsCorpusTbody");
     if (corpusTbody) {
+      const dbBadge = corpus.db_status === "online" ? "READY" : (corpus.db_status || "UNAVAILABLE").toUpperCase();
       corpusTbody.innerHTML = `
-        <tr><td><strong>DuckDB Storage</strong></td><td><strong>${escapeHtml(corpus.db_status || "N/A")}</strong></td><td>Size: ${corpus.db_size_bytes ? (corpus.db_size_bytes / 1024).toFixed(1) + " KB" : "N/A"}</td></tr>
-        <tr><td><strong>Documents / Parents / Children</strong></td><td><strong>${fmtNumOrNA(corpus.document_count)} / ${fmtNumOrNA(corpus.parent_chunk_count)} / ${fmtNumOrNA(corpus.child_chunk_count)}</strong></td><td>Authoritative relational store</td></tr>
+        <tr><td><strong>DuckDB Storage</strong></td><td><strong>${escapeHtml(corpus.db_status || "N/A")}</strong></td><td>${escapeHtml(corpus.db_error || (corpus.db_size_bytes ? (corpus.db_size_bytes / 1024).toFixed(1) + " KB" : "Authoritative store"))}</td></tr>
+        <tr><td><strong>Documents / Parents / Children</strong></td><td><strong>${fmtNumOrNA(corpus.document_count)} / ${fmtNumOrNA(corpus.parent_chunk_count)} / ${fmtNumOrNA(corpus.child_chunk_count)}</strong></td><td>Corpus Ready: <strong>${corpus.corpus_ready ? "YES" : "NO"}</strong> (${dbBadge})</td></tr>
         <tr><td><strong>Quarantined Inputs</strong></td><td><strong>${fmtNumOrNA(corpus.quarantine_count)}</strong></td><td>Isolated under data/quarantine/</td></tr>
-        <tr><td><strong>Search Indexes</strong></td><td><strong>BM25=${corpus.bm25_index_ready ? "READY" : "EMPTY"} &middot; Dense=${corpus.dense_index_ready ? "READY" : "EMPTY"}</strong></td><td>BM25s + TurboVec (384-d)</td></tr>
+        <tr><td><strong>Search Indexes</strong></td><td><strong>BM25=${corpus.bm25_index_ready ? "READY" : escapeHtml((corpus.bm25_index_detail || "NOT READY").toUpperCase())} &middot; Dense=${corpus.dense_index_ready ? "READY" : escapeHtml((corpus.dense_index_detail || "NOT READY").toUpperCase())}</strong></td><td>BM25s + TurboVec (384-d)</td></tr>
       `;
     }
 
@@ -1990,16 +1991,18 @@ document.addEventListener("DOMContentLoaded", () => {
     // Section 5: Request Lifecycle
     const lcTbody = document.getElementById("metricsLifecycleTbody");
     if (lcTbody) {
+      const term = reqs.terminal_outcomes || {};
       const stratRows = Object.entries(op.retrieval?.strategy_counts || {})
         .map(([k, v]) => `<tr><td>Strategy: <code>${escapeHtml(k)}</code></td><td><strong>${v}</strong></td></tr>`)
         .join("");
       lcTbody.innerHTML = `
-        <tr><td>Total Requests</td><td><strong>${reqs.total ?? 0}</strong></td></tr>
-        <tr><td>Completed</td><td><strong class="text-emerald">${reqs.completed ?? 0}</strong></td></tr>
-        <tr><td>Failed / Blocked</td><td><strong class="text-red">${reqs.failed ?? 0}</strong></td></tr>
-        <tr><td>Abstained (Empty Context)</td><td><strong>${reqs.abstained ?? 0}</strong></td></tr>
-        <tr><td>Withheld (Output Guard)</td><td><strong>${reqs.withheld ?? 0}</strong></td></tr>
-        <tr><td>Fallback Unverified</td><td><strong>${reqs.fallback_unverified ?? 0}</strong></td></tr>
+        <tr><td>Received (Process-Local) / In Progress</td><td><strong>${reqs.received ?? reqs.total ?? 0}</strong> / <strong>${reqs.in_progress ?? 0}</strong></td></tr>
+        <tr><td>Completed</td><td><strong class="text-emerald">${term.completed ?? reqs.completed ?? 0}</strong></td></tr>
+        <tr><td>Input Guard Rejected</td><td><strong class="text-red">${term.input_guard_rejected ?? 0}</strong></td></tr>
+        <tr><td>RAES / Gateway Rejected</td><td><strong class="text-red">${term.raes_rejected ?? 0} / ${term.gateway_rejected ?? 0}</strong></td></tr>
+        <tr><td>Provider / Internal / Cancelled</td><td><strong class="text-red">${term.provider_failed ?? 0} / ${term.internal_failed ?? 0} / ${term.cancelled ?? 0}</strong></td></tr>
+        <tr><td>Abstained (Empty Context / Model)</td><td><strong>${reqs.empty_context_abstained ?? 0} / ${reqs.model_abstained ?? 0}</strong></td></tr>
+        <tr><td>Withheld (Output Guard) / Fallback</td><td><strong>${reqs.withheld ?? 0} / ${reqs.fallback_unverified ?? 0}</strong></td></tr>
         ${stratRows}
       `;
     }

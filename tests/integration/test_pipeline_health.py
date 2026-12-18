@@ -426,7 +426,11 @@ def test_pipeline_health_api_and_cli_surface_parity(
     assert api_client.get("/api/stats").status_code == 200
     bench_resp = api_client.get("/api/benchmarks")
     assert bench_resp.status_code == 200
-    assert bench_resp.json()["phase6"]["safeguards"]["raes_enabled"] is True
+    assert bench_resp.json()["deprecated"] is True
+    assert bench_resp.json()["system"]["safeguards"]["raes_enabled"] is True
+    metrics_resp = api_client.get("/api/metrics")
+    assert metrics_resp.status_code == 200
+    assert metrics_resp.json()["system"]["safeguards"]["raes_enabled"] is True
     assert api_client.post("/api/query", json={"query": "   "}).status_code == 422
 
     isolated_db = tmp_path / "cli_health.duckdb"

@@ -281,3 +281,240 @@ def close_all_pools() -> None:
         for pool in _POOL_REGISTRY.values():
             pool.close()
         _POOL_REGISTRY.clear()
+
+
+def _check_bm25_index_health(bm25_path: Path) -> tuple[bool, str]:
+    """Verify BM25s index usability from manifest and persisted index artifacts."""
+    import json
+
+    if not bm25_path.exists():
+        return False, "missing"
+    manifest_file = bm25_path / "manifest.json"
+    if manifest_file.exists():
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except Exception:
+            return False, "invalid_manifest"
+        if not isinstance(manifest, dict) or manifest.get("backend") != "bm25s":
+            return False, "invalid_manifest"
+        chunk_cnt = manifest.get("chunk_count")
+        if not isinstance(chunk_cnt, int) or chunk_cnt < 0:
+            return False, "invalid_manifest"
+        if chunk_cnt == 0:
+            return False, "empty"
+        ids_file = bm25_path / "chunk_ids.json"
+        if not ids_file.exists():
+            return False, "incomplete_artifacts"
+        try:
+            ids = json.loads(ids_file.read_text(encoding="utf-8"))
+            if not isinstance(ids, list) or len(ids) != chunk_cnt:
+                return False, "count_mismatch"
+        except Exception:
+            return False, "corrupt_chunk_ids"
+        if not (bm25_path / "params.index.json").exists():
+            return False, "incomplete_artifacts"
+        return True, "ready"
+
+    # Legacy fallback without manifest: require both chunk_ids.json and params.index.json
+    if (bm25_path / "chunk_ids.json").exists() and (bm25_path / "params.index.json").exists():
+        return True, "ready"
+    return False, "not_initialized"
+
+
+def _check_dense_index_health(dense_path: Path) -> tuple[bool, str]:
+    """Verify TurboVec dense index usability from manifest, index.tvim, and id_map.json."""
+    import json
+
+    if not dense_path.exists():
+        return False, "missing"
+    index_file = dense_path / "index.tvim"
+    id_map_file = dense_path / "id_map.json"
+    manifest_file = dense_path / "manifest.json"
+
+    if manifest_file.exists():
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except Exception:
+            return False, "invalid_manifest"
+        if not isinstance(manifest, dict) or manifest.get("backend") != "turbovec":
+            return False, "invalid_manifest"
+        vec_cnt = manifest.get("vector_count")
+        if not isinstance(vec_cnt, int) or vec_cnt < 0:
+            return False, "invalid_manifest"
+        if vec_cnt == 0:
+            return False, "empty"
+
+    if not index_file.exists() or not id_map_file.exists():
+        return False, "incomplete_artifacts"
+    if index_file.stat().st_size == 0:
+        return False, "empty_index_file"
+    try:
+        id_map = json.loads(id_map_file.read_text(encoding="utf-8"))
+        if not isinstance(id_map, (list, dict)):
+            return False, "corrupt_id_map"
+        if isinstance(id_map, list) and len(id_map) == 0:
+            return False, "empty"
+        if isinstance(id_map, dict) and len(id_map) == 0:
+            return False, "empty"
+    except Exception:
+        return False, "corrupt_id_map"
+    return True, "ready"
+
+
+def inspect_corpus_and_index_health(
+    *,
+    db_path: str | Path,
+    bm25_path: Path,
+    dense_path: Path,
+    quarantine_path: Path,
+) -> dict[str, Any]:
+    """
+    Inspect DuckDB corpus health and BM25/Dense index readiness without creating missing DB files
+    or representing unavailable counts as zero.
+    """
+    quarantine_count = (
+        len(list(quarantine_path.glob("*.json"))) if quarantine_path.exists() else 0
+    )
+    bm25_ready, bm25_detail = _check_bm25_index_health(bm25_path)
+    dense_ready, dense_detail = _check_dense_index_health(dense_path)
+
+    raw_db = str(db_path)
+    is_memory = raw_db == ":memory:"
+    resolved_db_path = Path(raw_db) if is_memory else Path(raw_db).expanduser()
+    if not is_memory and not resolved_db_path.is_absolute():
+        resolved_db_path = (_REPO_ROOT / resolved_db_path).resolve()
+
+    db_size_bytes: int | None = (
+        resolved_db_path.stat().st_size
+        if (not is_memory and resolved_db_path.exists())
+        else None
+    )
+
+    doc_count: int | None = None
+    parent_count: int | None = None
+    chunk_count: int | None = None
+    jobs_completed: int | None = None
+    jobs_failed: int | None = None
+    db_status = "unavailable"
+    db_error: str | None = None
+    db_lock_warning: str | None = None
+
+    try:
+        assert_safe_db_path(resolved_db_path if not is_memory else ":memory:")
+    except PermissionError:
+        db_status = "isolated_blocked"
+        db_error = "Protected database path blocked in isolated/test mode."
+        return {
+            "db_status": db_status,
+            "db_error": db_error,
+            "db_lock_warning": None,
+            "db_size_bytes": db_size_bytes,
+            "document_count": None,
+            "parent_chunk_count": None,
+            "child_chunk_count": None,
+            "jobs_completed": None,
+            "jobs_failed": None,
+            "quarantine_count": quarantine_count,
+            "bm25_index_ready": bm25_ready,
+            "bm25_index_detail": bm25_detail,
+            "dense_index_ready": dense_ready,
+            "dense_index_detail": dense_detail,
+            "corpus_ready": False,
+        }
+
+    if not is_memory and not resolved_db_path.exists():
+        return {
+            "db_status": "missing",
+            "db_error": "Database file does not exist.",
+            "db_lock_warning": None,
+            "db_size_bytes": None,
+            "document_count": None,
+            "parent_chunk_count": None,
+            "child_chunk_count": None,
+            "jobs_completed": None,
+            "jobs_failed": None,
+            "quarantine_count": quarantine_count,
+            "bm25_index_ready": bm25_ready,
+            "bm25_index_detail": bm25_detail,
+            "dense_index_ready": dense_ready,
+            "dense_index_detail": dense_detail,
+            "corpus_ready": False,
+        }
+
+    try:
+        pool = get_db_pool(db_path=str(resolved_db_path) if not is_memory else ":memory:")
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT table_name FROM information_schema.tables
+                WHERE table_name IN ('documents', 'parent_chunks', 'chunks', 'processing_jobs');
+                """
+            )
+            found_tables = {r[0] for r in cur.fetchall()}
+            required_tables = {"documents", "parent_chunks", "chunks", "processing_jobs"}
+            if found_tables != required_tables:
+                missing = sorted(required_tables - found_tables)
+                return {
+                    "db_status": "invalid_schema",
+                    "db_error": f"Missing required schema tables: {', '.join(missing)}",
+                    "db_lock_warning": None,
+                    "db_size_bytes": db_size_bytes,
+                    "document_count": None,
+                    "parent_chunk_count": None,
+                    "child_chunk_count": None,
+                    "jobs_completed": None,
+                    "jobs_failed": None,
+                    "quarantine_count": quarantine_count,
+                    "bm25_index_ready": bm25_ready,
+                    "bm25_index_detail": bm25_detail,
+                    "dense_index_ready": dense_ready,
+                    "dense_index_detail": dense_detail,
+                    "corpus_ready": False,
+                }
+
+            cur.execute("SELECT count(*) FROM documents;")
+            doc_count = int((cur.fetchone() or [0])[0])
+            cur.execute("SELECT count(*) FROM parent_chunks;")
+            parent_count = int((cur.fetchone() or [0])[0])
+            cur.execute("SELECT count(*) FROM chunks;")
+            chunk_count = int((cur.fetchone() or [0])[0])
+            cur.execute("SELECT count(*) FROM processing_jobs WHERE stage = 'completed';")
+            jobs_completed = int((cur.fetchone() or [0])[0])
+            cur.execute("SELECT count(*) FROM processing_jobs WHERE stage = 'failed';")
+            jobs_failed = int((cur.fetchone() or [0])[0])
+            db_status = "online"
+    except Exception as exc:
+        err_text = str(exc)
+        err_lower = err_text.lower()
+        if "conflicting lock" in err_lower or "lock" in err_lower:
+            db_status = "locked"
+            db_lock_warning = "Database locked by another RAGnarok process (e.g., rag ui)."
+            db_error = db_lock_warning
+        elif "catalog error" in err_lower or "does not exist" in err_lower:
+            db_status = "invalid_schema"
+            db_error = "Database schema is invalid or incomplete."
+        else:
+            db_status = "unavailable"
+            db_error = "Database inspection failed."
+
+    corpus_ready = bool(
+        db_status == "online"
+        and (chunk_count == 0 or (bm25_ready and dense_ready))
+    )
+    return {
+        "db_status": db_status,
+        "db_error": db_error,
+        "db_lock_warning": db_lock_warning,
+        "db_size_bytes": db_size_bytes,
+        "document_count": doc_count,
+        "parent_chunk_count": parent_count,
+        "child_chunk_count": chunk_count,
+        "jobs_completed": jobs_completed,
+        "jobs_failed": jobs_failed,
+        "quarantine_count": quarantine_count,
+        "bm25_index_ready": bm25_ready,
+        "bm25_index_detail": bm25_detail,
+        "dense_index_ready": dense_ready,
+        "dense_index_detail": dense_detail,
+        "corpus_ready": corpus_ready,
+    }

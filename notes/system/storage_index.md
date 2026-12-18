@@ -36,6 +36,7 @@ flowchart TD
 - **Thread Safety:** `DatabasePool` (`src/ragnarok/storage/database.py`) synchronizes connection and cursor operations through a re-entrant lock (`threading.RLock`), providing DBAPI-compatible `DuckDBConnectionWrapper` and `DuckDBCursorWrapper` context managers with explicit `BEGIN TRANSACTION` / `COMMIT` / `ROLLBACK` semantics.
 - **CWD-Independent Resolution:** `get_db_pool()` resolves relative database paths against the repository root (`_REPO_ROOT`) and maintains a shared pool registry closed cleanly on FastAPI `lifespan` shutdown (`close_all_pools()`).
 - **Production DB Protection (`assert_safe_db_path`):** Whenever `RAGNAROK_FORBID_PROD_DB=1` or `PYTEST_CURRENT_TEST` is set, any attempt to open `data/db/ragnarok.duckdb` or `data/experiments/*` raises `PermissionError` immediately.
+- **Unified Corpus & Index Health (`inspect_corpus_and_index_health`):** Shared by `/api/stats`, `/api/metrics`, and `rag stats`, reporting explicit `db_status` (`online`, `missing`, `locked`, `invalid_schema`, `isolated_blocked`, `unavailable`) without creating missing DB files or converting unavailable counts to `0`, and validating BM25s (`manifest.json`, `chunk_ids.json`, `params.index.json`) and TurboVec (`manifest.json`, `index.tvim`, `id_map.json`) artifacts.
 
 ### 2.2 Relational & RAES Audit Schema
 

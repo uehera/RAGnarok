@@ -64,7 +64,8 @@ Located in `tests/integration/test_pipeline_health.py` (`@pytest.mark.pipeline_h
 | `test_pipeline_health_raes_fail_closed_blocks_fallback` | Simulated `RaesPipeline.run` failure with `allow_fallback_on_error=False` raises `RaesFallbackBlockedError` / `RaesUnavailableError` and blocks generation. |
 | `test_pipeline_health_gateway_tamper_and_stream_interruption` | Mid-stream provider outages propagate cleanly instead of returning truncated verified text; mutating `parent_chunks` in DuckDB post-retrieval triggers `GatewaySecurityViolation`. |
 | `test_pipeline_health_input_and_output_guardrails` | `InputGuard` blocks prompt injection (`INJECTION_VIOLATION_MESSAGE`); `scan_and_redact_secrets` redacts `GROQ_KEY` and `EMAIL` with `[REDACTED <TYPE>]`. |
-| `test_pipeline_health_api_and_cli_surface_parity` | Verifies FastAPI `/api/stats`, `/api/benchmarks`, `/api/query` (`422` validation), and CLI `doctor` + `stats` against an isolated DuckDB path. |
+| `test_pipeline_health_api_and_cli_surface_parity` | Verifies FastAPI `/api/stats`, `/api/metrics` (and deprecated `/api/benchmarks`), `/api/query` (`422` validation), and CLI `doctor` + `stats` against an isolated DuckDB path. |
+| `test_phase5_operational_metrics_and_config` | Verifies `AppConfig` & RAES-OPT readiness, all DuckDB/index health states (`online`, `missing`, `invalid_schema`, `isolated_blocked`, concurrent access), mutually exclusive telemetry lifecycle counters, and Metrics UI sync. |
 
 ---
 

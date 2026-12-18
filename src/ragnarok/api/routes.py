@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, field_validator
 from ragnarok.core.config import SelfRagConfig, load_config, resolve_repo_path
 from ragnarok.core.exceptions import RaesEnforcementError
 from ragnarok.core.telemetry import (
+    begin_operational_request,
     enrich_telemetry_with_gateway,
     get_metric_catalog,
     get_operational_metrics_snapshot,
@@ -51,7 +52,7 @@ from ragnarok.guardrails import GuardrailsService, format_guardrail_refusal
 from ragnarok.ingestion.pipeline import IngestionPipeline
 from ragnarok.retrieval.pipeline import retrieve_and_assemble_context
 from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagGate
-from ragnarok.storage.database import get_db_pool
+from ragnarok.storage.database import get_db_pool, inspect_corpus_and_index_health
 from ragnarok.storage.repository import RelationalRepository
 
 logger = structlog.get_logger(__name__)
@@ -111,59 +112,57 @@ def get_health() -> dict[str, str]:
 def get_stats() -> dict[str, Any]:
     """Returns repository stats: document counts, chunks, and index status."""
     config = load_config()
-    db_path = resolve_repo_path(config.secrets.db_path)
-    bm25_path = resolve_repo_path("data/indexes/bm25")
-    dense_path = resolve_repo_path("data/indexes/dense")
-    quarantine_path = resolve_repo_path(config.guardrails.quarantine_directory)
-
-    doc_count = 0
-    chunk_count = 0
-    quarantine_count = 0
-
-    if quarantine_path.exists():
-        quarantine_count = len(list(quarantine_path.glob("*.json")))
-
-    db_lock_warning: str | None = None
-    try:
-        pool = get_db_pool(db_path=str(db_path))
-        with pool.connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM documents;")
-            if row := cur.fetchone():
-                doc_count = row[0]
-            cur.execute("SELECT count(*) FROM chunks;")
-            if row := cur.fetchone():
-                chunk_count = row[0]
-    except Exception as exc:
-        err_text = str(exc)
-        if "Conflicting lock" in err_text:
-            db_lock_warning = "Database locked by another RAGnarok process (e.g., rag ui)."
-            logger.warning("DuckDB locked by another process during /api/stats", error=err_text)
-        else:
-            logger.warning("Could not read DuckDB stats", error=err_text)
-
-    has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
-    has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
+    health = inspect_corpus_and_index_health(
+        db_path=resolve_repo_path(config.secrets.db_path),
+        bm25_path=resolve_repo_path("data/indexes/bm25"),
+        dense_path=resolve_repo_path("data/indexes/dense"),
+        quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
+    )
 
     return {
         "status": "online",
         "app_name": config.general.app_name,
         "environment": config.general.environment,
         "database": "DuckDB",
+        "db_status": health["db_status"],
+        "db_error": health["db_error"],
         "dense_engine": "TurboVec (384-d)",
         "lexical_engine": "BM25s",
-        "document_count": doc_count,
-        "chunk_count": chunk_count,
-        "quarantine_count": quarantine_count,
-        "bm25_index_ready": has_bm25,
-        "dense_index_ready": has_dense,
-        "db_lock_warning": db_lock_warning,
+        "document_count": health["document_count"],
+        "parent_chunk_count": health["parent_chunk_count"],
+        "chunk_count": health["child_chunk_count"],
+        "quarantine_count": health["quarantine_count"],
+        "bm25_index_ready": health["bm25_index_ready"],
+        "bm25_index_detail": health["bm25_index_detail"],
+        "dense_index_ready": health["dense_index_ready"],
+        "dense_index_detail": health["dense_index_detail"],
+        "corpus_ready": health["corpus_ready"],
+        "db_lock_warning": health["db_lock_warning"],
     }
+
+
+def _is_model_abstention(answer: str, *, empty_context: bool) -> bool:
+    """Detect authoritative model-generated abstention when context was non-empty."""
+    if empty_context:
+        return False
+    lowered = (answer or "").lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "insufficient evidence",
+            "cannot determine from the provided",
+            "not mentioned in the provided",
+            "no relevant information in the provided",
+            "i cannot answer based on the provided",
+        )
+    )
 
 
 @router.post("/query")
 def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
     """Executes single-shot query validation, retrieval, and synthesis."""
     req_start = time.perf_counter()
+    begin_operational_request()
     config = load_config()
     guard_service = GuardrailsService.from_config(config=config)
 
@@ -181,6 +180,16 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
                 f"Adversarial signature detected: '{reason_text}', which is a security violation."
             )
 
+        record_operational_event(
+            route="/api/query",
+            strategy=req.strategy,
+            terminal_outcome="input_guard_rejected",
+            completed=False,
+            failed=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            failure_code=guard_decision.threat_rule or "POLICY_VIOLATION",
+            from_in_progress=True,
+        )
         return {
             "is_safe": False,
             "refusal_message": guard_decision.fallback_message,
@@ -220,15 +229,51 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
                 history=req.history,
                 stream=False,
             )
+            gen_start = time.perf_counter()
             gw_res = gateway.execute(gw_req)
+            gen_ms = (time.perf_counter() - gen_start) * 1000.0
         except GatewaySecurityViolation as exc:
             code, safe_msg = sanitize_error_code_and_message(exc)
+            record_operational_event(
+                route="/api/query",
+                strategy="direct",
+                terminal_outcome="gateway_rejected",
+                completed=False,
+                failed=True,
+                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                failure_code=code,
+                from_in_progress=True,
+            )
             logger.warning("Direct query blocked by gateway security policy", error_code=code)
             raise HTTPException(status_code=403, detail=f"{safe_msg} ({code})") from exc
         except RuntimeError as exc:
+            record_operational_event(
+                route="/api/query",
+                strategy="direct",
+                terminal_outcome="provider_failed",
+                completed=False,
+                failed=True,
+                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                failure_code="UPSTREAM_UNAVAILABLE",
+                from_in_progress=True,
+            )
             logger.warning("Upstream generation provider failed", error_type=type(exc).__name__)
             raise HTTPException(status_code=502, detail="Upstream generation provider unavailable.") from exc
         response = gw_res.response
+        record_operational_event(
+            route="/api/query",
+            strategy="direct",
+            terminal_outcome="completed",
+            completed=True,
+            failed=False,
+            empty_context_abstained=False,
+            model_abstained=_is_model_abstention(response.answer, empty_context=False),
+            pii_redacted=bool(response.secrets_redacted),
+            is_grounded=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            generation_latency_ms=gen_ms,
+            from_in_progress=True,
+        )
         return {
             "is_safe": True,
             "answer": response.answer,
@@ -283,10 +328,12 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         record_operational_event(
             route="/api/query",
             strategy=req.strategy,
+            terminal_outcome="raes_rejected",
             completed=False,
             failed=True,
             total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
             failure_code=code,
+            from_in_progress=True,
         )
         logger.warning("Query blocked by RAES enforcement", error_code=code)
         raise HTTPException(
@@ -298,10 +345,12 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         record_operational_event(
             route="/api/query",
             strategy=req.strategy,
+            terminal_outcome="gateway_rejected",
             completed=False,
             failed=True,
             total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
             failure_code=code,
+            from_in_progress=True,
         )
         logger.warning("Query blocked by gateway security policy", error_code=code)
         raise HTTPException(
@@ -312,16 +361,31 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         record_operational_event(
             route="/api/query",
             strategy=req.strategy,
+            terminal_outcome="provider_failed",
             completed=False,
             failed=True,
             total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
             failure_code="UPSTREAM_UNAVAILABLE",
+            from_in_progress=True,
         )
         logger.warning("Upstream generation provider failed", error_type=type(exc).__name__)
         raise HTTPException(
             status_code=502,
             detail="Upstream generation provider unavailable.",
         ) from exc
+    except Exception as exc:
+        code, safe_msg = sanitize_error_code_and_message(exc)
+        record_operational_event(
+            route="/api/query",
+            strategy=req.strategy,
+            terminal_outcome="internal_failed",
+            completed=False,
+            failed=True,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            failure_code=code,
+            from_in_progress=True,
+        )
+        raise HTTPException(status_code=500, detail=f"{safe_msg} ({code})") from exc
     response = gw_res.response
 
     evidence_cards: list[dict[str, Any]] = []
@@ -397,12 +461,15 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         getattr(response, "output_guard_decision", None) is not None
         and getattr(response.output_guard_decision, "withheld", False)
     )
+    empty_ctx_flag = bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE")
     record_operational_event(
         route="/api/query",
         strategy=req.strategy,
+        terminal_outcome="completed",
         completed=True,
         failed=False,
-        abstained=bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE"),
+        empty_context_abstained=empty_ctx_flag,
+        model_abstained=_is_model_abstention(response.answer, empty_context=empty_ctx_flag),
         withheld=withheld_flag,
         pii_redacted=bool(response.secrets_redacted),
         is_grounded=response.is_grounded,
@@ -412,6 +479,7 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
         generation_latency_ms=gen_ms,
         raes_telemetry=final_telemetry,
+        from_in_progress=True,
     )
 
     return {
@@ -432,144 +500,160 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
 async def chat_stream(req: QueryRequest) -> StreamingResponse:
     """Server-Sent Events (SSE) streaming answer synthesis with live citation metadata."""
     req_start = time.perf_counter()
+    begin_operational_request()
     config = load_config()
     guard_service = GuardrailsService.from_config(config=config)
 
     async def event_generator():
-        # 1. Input Guardrails Check (async Tier-2 non-blocking)
-        guard_decision = await guard_service.validate_input_async(req.query)
-        if not guard_decision.is_safe or (
-            config.guardrails.strict_mode and not guard_decision.is_topical
-        ):
-            incident_id = f"SEC-{uuid4().hex[:8].upper()}"
-            reason_text = guard_decision.matched_pattern or ""
-            if not reason_text or reason_text.strip() == "":
-                reason_text = f"The query violated security safety policy ({guard_decision.threat_rule or 'INJECTION_DETECTED'})."
-            elif len(reason_text) < 25 and not reason_text.lower().startswith("the query"):
-                reason_text = f"Adversarial signature detected: '{reason_text}', which is a security violation."
-
-            refusal_payload = {
-                "type": "refusal",
-                "message": guard_decision.fallback_message,
-                "formatted_refusal": format_guardrail_refusal(guard_decision),
-                "threat_rule": guard_decision.threat_rule or "POLICY_VIOLATION",
-                "matched_pattern": guard_decision.matched_pattern,
-                "reason": reason_text,
-                "tier": guard_decision.tier,
-                "latency_ms": guard_decision.latency_ms,
-                "incident_id": incident_id,
-                "severity": "CRITICAL"
-                if guard_decision.violation_type in ("injection", "control_char")
-                else "HIGH",
-                "retrieval_metrics": {
-                    "latency_ms": guard_decision.latency_ms,
-                    "latency_formatted": f"{guard_decision.latency_ms:.2f}ms",
-                    "strategy": "FIREWALL INTERCEPT",
-                    "chunks": "0 (Retrieval Aborted)",
-                    "candidate_count": 0,
-                    "parent_count": 0,
-                },
-            }
-            yield f"data: {json.dumps(refusal_payload)}\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
-        loop = asyncio.get_running_loop()
-
-        # 2. Self-RAG Decision Gate (if enabled)
-        self_rag_decision = None
-        self_rag_reasoning = ""
-        if req.self_rag:
-            gate = SelfRagGate(
-                config=config.self_rag if config.self_rag.enabled else SelfRagConfig(enabled=True)
-            )
-            sr_result = await loop.run_in_executor(None, lambda: gate.evaluate(req.query))
-            self_rag_decision = sr_result.decision.value
-            self_rag_reasoning = sr_result.reasoning
-            yield f"data: {json.dumps({'type': 'self_rag', 'decision': self_rag_decision, 'reasoning': self_rag_reasoning})}\n\n"
-
-        # 3. Retrieval & Context Assembly (Bypassed if DIRECT_GENERATE)
-        evidence_cards: list[dict[str, Any]] = []
-        timings: dict[str, float] = {}
-        candidates: list[Any] = []
-        context_payload: Any = None
-        gateway = UniversalGenerationGateway.from_config(config=config)
-
-        if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
-            gw_req = GenerationGatewayRequest(
-                query=req.query,
-                mode="direct_parametric",
-                history=req.history,
-                stream=True,
-            )
-        else:
-            try:
-                effective_budget = (
-                    req.budget if req.budget > 0 else config.context_management.max_tokens
-                )
-                context_payload, candidates, timings = await loop.run_in_executor(
-                    None,
-                    lambda: retrieve_and_assemble_context(
-                        query=req.query,
-                        config=config,
-                        strategy=req.strategy,
-                        rerank=req.rerank,
-                        budget=effective_budget,
-                        multi_hop=req.multi_hop,
-                    ),
-                )
-
-                for b in getattr(context_payload, "context_blocks", []):
-                    from ragnarok.context.formatter import format_heading_path
-
-                    evidence_cards.append(
-                        {
-                            "source_index": b.source_index,
-                            "filename": b.filename,
-                            "section": format_heading_path(b.heading_path),
-                            "content": b.content,
-                            "tokens": b.token_count,
-                            "best_child_rank": b.best_child_rank,
-                        }
-                    )
-
-                bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
-                    context_payload, config
-                )
-                gateway = UniversalGenerationGateway.from_config(
-                    config=config,
-                    evidence_registry=registry,
-                )
-                gw_req = GenerationGatewayRequest(
-                    query=req.query,
-                    mode="grounded_rag",
-                    evidence_bundle=bundle,
-                    history=req.history,
-                    stream=True,
-                    allow_unverified_context=allow_unverified,
-                )
-            except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
-                code, safe_msg = sanitize_error_code_and_message(sec_exc)
+        terminal_recorded = False
+        try:
+            # 1. Input Guardrails Check (async Tier-2 non-blocking)
+            guard_decision = await guard_service.validate_input_async(req.query)
+            if not guard_decision.is_safe or (
+                config.guardrails.strict_mode and not guard_decision.is_topical
+            ):
                 record_operational_event(
                     route="/api/chat/stream",
                     strategy=req.strategy,
+                    terminal_outcome="input_guard_rejected",
                     completed=False,
                     failed=True,
                     total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
-                    failure_code=code,
+                    failure_code=guard_decision.threat_rule or "POLICY_VIOLATION",
+                    from_in_progress=True,
                 )
-                logger.warning("Streaming query blocked by security enforcement", error_code=code)
-                err_payload = {
-                    "type": "error",
-                    "code": code,
-                    "message": f"{safe_msg} ({code})",
+                terminal_recorded = True
+                incident_id = f"SEC-{uuid4().hex[:8].upper()}"
+                reason_text = guard_decision.matched_pattern or ""
+                if not reason_text or reason_text.strip() == "":
+                    reason_text = f"The query violated security safety policy ({guard_decision.threat_rule or 'INJECTION_DETECTED'})."
+                elif len(reason_text) < 25 and not reason_text.lower().startswith("the query"):
+                    reason_text = f"Adversarial signature detected: '{reason_text}', which is a security violation."
+
+                refusal_payload = {
+                    "type": "refusal",
+                    "message": guard_decision.fallback_message,
+                    "formatted_refusal": format_guardrail_refusal(guard_decision),
+                    "threat_rule": guard_decision.threat_rule or "POLICY_VIOLATION",
+                    "matched_pattern": guard_decision.matched_pattern,
+                    "reason": reason_text,
+                    "tier": guard_decision.tier,
+                    "latency_ms": guard_decision.latency_ms,
+                    "incident_id": incident_id,
+                    "severity": "CRITICAL"
+                    if guard_decision.violation_type in ("injection", "control_char")
+                    else "HIGH",
+                    "retrieval_metrics": {
+                        "latency_ms": guard_decision.latency_ms,
+                        "latency_formatted": f"{guard_decision.latency_ms:.2f}ms",
+                        "strategy": "FIREWALL INTERCEPT",
+                        "chunks": "0 (Retrieval Aborted)",
+                        "candidate_count": 0,
+                        "parent_count": 0,
+                    },
                 }
-                yield f"data: {json.dumps(err_payload)}\n\n"
+                yield f"data: {json.dumps(refusal_payload)}\n\n"
                 yield "data: [DONE]\n\n"
                 return
 
-        # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
-        try:
+            loop = asyncio.get_running_loop()
+
+            # 2. Self-RAG Decision Gate (if enabled)
+            self_rag_decision = None
+            self_rag_reasoning = ""
+            if req.self_rag:
+                gate = SelfRagGate(
+                    config=config.self_rag if config.self_rag.enabled else SelfRagConfig(enabled=True)
+                )
+                sr_result = await loop.run_in_executor(None, lambda: gate.evaluate(req.query))
+                self_rag_decision = sr_result.decision.value
+                self_rag_reasoning = sr_result.reasoning
+                yield f"data: {json.dumps({'type': 'self_rag', 'decision': self_rag_decision, 'reasoning': self_rag_reasoning})}\n\n"
+
+            # 3. Retrieval & Context Assembly (Bypassed if DIRECT_GENERATE)
+            evidence_cards: list[dict[str, Any]] = []
+            timings: dict[str, float] = {}
+            candidates: list[Any] = []
+            context_payload: Any = None
+            gateway = UniversalGenerationGateway.from_config(config=config)
+
+            if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
+                gw_req = GenerationGatewayRequest(
+                    query=req.query,
+                    mode="direct_parametric",
+                    history=req.history,
+                    stream=True,
+                )
+            else:
+                try:
+                    effective_budget = (
+                        req.budget if req.budget > 0 else config.context_management.max_tokens
+                    )
+                    context_payload, candidates, timings = await loop.run_in_executor(
+                        None,
+                        lambda: retrieve_and_assemble_context(
+                            query=req.query,
+                            config=config,
+                            strategy=req.strategy,
+                            rerank=req.rerank,
+                            budget=effective_budget,
+                            multi_hop=req.multi_hop,
+                        ),
+                    )
+
+                    for b in getattr(context_payload, "context_blocks", []):
+                        from ragnarok.context.formatter import format_heading_path
+
+                        evidence_cards.append(
+                            {
+                                "source_index": b.source_index,
+                                "filename": b.filename,
+                                "section": format_heading_path(b.heading_path),
+                                "content": b.content,
+                                "tokens": b.token_count,
+                                "best_child_rank": b.best_child_rank,
+                            }
+                        )
+
+                    bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
+                        context_payload, config
+                    )
+                    gateway = UniversalGenerationGateway.from_config(
+                        config=config,
+                        evidence_registry=registry,
+                    )
+                    gw_req = GenerationGatewayRequest(
+                        query=req.query,
+                        mode="grounded_rag",
+                        evidence_bundle=bundle,
+                        history=req.history,
+                        stream=True,
+                        allow_unverified_context=allow_unverified,
+                    )
+                except (RaesEnforcementError, GatewaySecurityViolation) as sec_exc:
+                    code, safe_msg = sanitize_error_code_and_message(sec_exc)
+                    record_operational_event(
+                        route="/api/chat/stream",
+                        strategy=req.strategy,
+                        terminal_outcome="raes_rejected" if isinstance(sec_exc, RaesEnforcementError) else "gateway_rejected",
+                        completed=False,
+                        failed=True,
+                        total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                        failure_code=code,
+                        from_in_progress=True,
+                    )
+                    terminal_recorded = True
+                    logger.warning("Streaming query blocked by security enforcement", error_code=code)
+                    err_payload = {
+                        "type": "error",
+                        "code": code,
+                        "message": f"{safe_msg} ({code})",
+                    }
+                    yield f"data: {json.dumps(err_payload)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+
+            # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
             gen_start = time.perf_counter()
             final_result: Any = None
             async for event in gateway.execute_stream(gw_req, stream_fn=stream_with_fallback):
@@ -671,12 +755,15 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 if response.output_guard_decision is not None
                 else True
             )
+            empty_ctx_flag = bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE")
             record_operational_event(
                 route="/api/chat/stream",
                 strategy=req.strategy,
+                terminal_outcome="completed",
                 completed=True,
                 failed=False,
-                abstained=bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE"),
+                empty_context_abstained=empty_ctx_flag,
+                model_abstained=_is_model_abstention(cleaned_answer, empty_context=empty_ctx_flag),
                 withheld=withheld_flag,
                 pii_redacted=bool(response.secrets_redacted),
                 is_grounded=grounded_flag,
@@ -686,7 +773,9 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
                 generation_latency_ms=gen_ms,
                 raes_telemetry=final_telemetry,
+                from_in_progress=True,
             )
+            terminal_recorded = True
 
             done_payload = {
                 "type": "done",
@@ -706,16 +795,43 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
             yield f"data: {json.dumps(done_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
+        except (asyncio.CancelledError, GeneratorExit):
+            if not terminal_recorded:
+                record_operational_event(
+                    route="/api/chat/stream",
+                    strategy=req.strategy,
+                    terminal_outcome="cancelled",
+                    completed=False,
+                    failed=True,
+                    total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                    failure_code="STREAM_CANCELLED",
+                    from_in_progress=True,
+                )
+                terminal_recorded = True
+            raise
         except Exception as exc:
             code, safe_msg = sanitize_error_code_and_message(exc)
-            record_operational_event(
-                route="/api/chat/stream",
-                strategy=req.strategy,
-                completed=False,
-                failed=True,
-                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
-                failure_code=code,
-            )
+            if not terminal_recorded:
+                outcome = (
+                    "raes_rejected"
+                    if isinstance(exc, RaesEnforcementError)
+                    else (
+                        "gateway_rejected"
+                        if isinstance(exc, GatewaySecurityViolation)
+                        else ("provider_failed" if isinstance(exc, RuntimeError) else "internal_failed")
+                    )
+                )
+                record_operational_event(
+                    route="/api/chat/stream",
+                    strategy=req.strategy,
+                    terminal_outcome=outcome,
+                    completed=False,
+                    failed=True,
+                    total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                    failure_code=code,
+                    from_in_progress=True,
+                )
+                terminal_recorded = True
             logger.error(
                 "Error during streaming generation",
                 error_code=code,
@@ -942,37 +1058,12 @@ def _build_operational_metrics_payload() -> dict[str, Any]:
     cfg = load_config()
     readiness = check_raes_opt_readiness()
     operational = get_operational_metrics_snapshot()
-
-    db_path = resolve_repo_path(cfg.secrets.db_path)
-    bm25_path = resolve_repo_path("data/indexes/bm25")
-    dense_path = resolve_repo_path("data/indexes/dense")
-    quarantine_path = resolve_repo_path(cfg.guardrails.quarantine_directory)
-
-    doc_count: int | None = None
-    parent_count: int | None = None
-    chunk_count: int | None = None
-    quarantine_count = len(list(quarantine_path.glob("*.json"))) if quarantine_path.exists() else 0
-    db_size_bytes = db_path.stat().st_size if db_path.exists() else None
-    db_status = "online"
-
-    try:
-        pool = get_db_pool(db_path=str(db_path))
-        with pool.connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM documents;")
-            if row := cur.fetchone():
-                doc_count = int(row[0])
-            cur.execute("SELECT count(*) FROM parent_chunks;")
-            if row := cur.fetchone():
-                parent_count = int(row[0])
-            cur.execute("SELECT count(*) FROM chunks;")
-            if row := cur.fetchone():
-                chunk_count = int(row[0])
-    except Exception as exc:
-        db_status = "locked" if "Conflicting lock" in str(exc) else "unavailable"
-        logger.warning("Could not read DuckDB corpus counts for /api/metrics", error=str(exc))
-
-    has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
-    has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
+    health = inspect_corpus_and_index_health(
+        db_path=resolve_repo_path(cfg.secrets.db_path),
+        bm25_path=resolve_repo_path("data/indexes/bm25"),
+        dense_path=resolve_repo_path("data/indexes/dense"),
+        quarantine_path=resolve_repo_path(cfg.guardrails.quarantine_directory),
+    )
 
     return {
         "schema_version": "raes-opt-metrics-v1",
@@ -982,6 +1073,7 @@ def _build_operational_metrics_payload() -> dict[str, Any]:
             "architecture": "RAES-OPT",
             "config_sha256": readiness.get("config_sha256"),
             "raes_opt_ready": bool(readiness.get("raes_opt_ready")),
+            "corpus_ready": bool(health["corpus_ready"]),
             "calibration_present": bool(readiness.get("calibration_present")),
             "models_ready": bool(readiness.get("models_ready")),
             "readiness_error": readiness.get("error"),
@@ -1000,14 +1092,18 @@ def _build_operational_metrics_payload() -> dict[str, Any]:
             },
         },
         "corpus": {
-            "db_status": db_status,
-            "db_size_bytes": db_size_bytes,
-            "document_count": doc_count,
-            "parent_chunk_count": parent_count,
-            "child_chunk_count": chunk_count,
-            "quarantine_count": quarantine_count,
-            "bm25_index_ready": has_bm25,
-            "dense_index_ready": has_dense,
+            "db_status": health["db_status"],
+            "db_error": health["db_error"],
+            "db_size_bytes": health["db_size_bytes"],
+            "document_count": health["document_count"],
+            "parent_chunk_count": health["parent_chunk_count"],
+            "child_chunk_count": health["child_chunk_count"],
+            "quarantine_count": health["quarantine_count"],
+            "bm25_index_ready": health["bm25_index_ready"],
+            "bm25_index_detail": health["bm25_index_detail"],
+            "dense_index_ready": health["dense_index_ready"],
+            "dense_index_detail": health["dense_index_detail"],
+            "corpus_ready": health["corpus_ready"],
         },
         "operational": operational,
         "metric_catalog": get_metric_catalog(),
