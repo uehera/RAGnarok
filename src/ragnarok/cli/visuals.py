@@ -206,16 +206,21 @@ def render_stats_dashboard(
     )
 
     # Index stats panel
+    lexical_label = index_stats.get("lexical_label", "Tantivy Lexical Index")
+    lexical_path = index_stats.get("lexical_path", "data/indexes/tantivy/")
+    dense_label = index_stats.get("dense_label", "USearch I8 Dense Index")
+    dense_path = index_stats.get("dense_path", "data/indexes/usearch/")
+
     idx_text = Text()
     idx_text.append("Search Index Artifacts:\n", style="bold white")
     idx_text.append(
-        f"• BM25s Lexical Index    : {index_stats.get('bm25_terms', 0)} terms | "
-        f"Size on disk: {index_stats.get('bm25_size_mb', 0.0):.1f} MB (data/indexes/bm25/)\n"
+        f"• {lexical_label:<23}: {index_stats.get('bm25_terms', 0)} chunks | "
+        f"Size on disk: {index_stats.get('bm25_size_mb', 0.0):.1f} MB ({lexical_path})\n"
     )
     idx_text.append(
-        f"• TurboVec Dense Index   : {index_stats.get('dense_vectors', 0)} vectors "
+        f"• {dense_label:<23}: {index_stats.get('dense_vectors', 0)} vectors "
         f"(dim={index_stats.get('dense_dim', 0)}) | "
-        f"Size on disk: {index_stats.get('dense_size_mb', 0.0):.1f} MB (data/indexes/dense/)\n"
+        f"Size on disk: {index_stats.get('dense_size_mb', 0.0):.1f} MB ({dense_path})\n"
     )
     idx_text.append(
         f"• Relational Database    : {index_stats.get('db_size_mb', 0.0):.1f} MB (DuckDB)\n"

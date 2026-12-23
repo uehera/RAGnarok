@@ -241,16 +241,62 @@ def probe_embed(
 def probe_bm25(
     query: str = typer.Argument(..., help="Query string to tokenize and analyze."),
 ) -> None:
-    """Probe: Tokenize a query using BM25 settings and show matching index terms."""
-    console.rule("[bold cyan]Lexical Tokenizer Probe[/bold cyan]")
+    """Probe: Analyze lexical query matching via Tantivy (or legacy BM25s)."""
+    console.rule("[bold cyan]Lexical Tokenizer & Index Probe[/bold cyan]")
 
     try:
-        import bm25s
-        from bm25s.tokenization import Tokenizer
-
-        from ragnarok.core.config import load_config
+        from ragnarok.core.config import load_config, resolve_repo_path
 
         config = load_config()
+        use_tantivy = (
+            config.indexing.backend == "tantivy_usearch" and not config.raes.enabled
+        )
+        tantivy_path = resolve_repo_path(config.indexing.tantivy_dir)
+
+        if use_tantivy and (tantivy_path / "meta.json").exists():
+            from ragnarok.indexing.tantivy_lexical import TantivyLexicalIndex
+
+            idx = TantivyLexicalIndex(tantivy_path)
+            tokens = [t.strip() for t in query.lower().split() if t.strip()]
+
+            token_table = Table(
+                title="Query Token Analysis (Tantivy en_stem)",
+                show_header=True,
+                header_style="bold magenta",
+            )
+            token_table.add_column("Original Query", justify="left")
+            token_table.add_column("Query Terms", justify="left")
+            token_table.add_column("Term Count", justify="right")
+            token_table.add_row(query, " ".join(tokens), str(len(tokens)))
+            console.print(token_table)
+
+            idx.index.reload()
+            num_docs = idx.index.searcher().num_docs
+            console.print(
+                f"[dim]Tantivy index loaded: {num_docs} chunks indexed ({tantivy_path})[/dim]"
+            )
+            hits = idx.search(query, top_k=5)
+            if hits:
+                match_table = Table(
+                    title="Top-5 Tantivy BM25 Matches",
+                    show_header=True,
+                    header_style="bold blue",
+                )
+                match_table.add_column("Rank", justify="center", width=6)
+                match_table.add_column("Chunk ID", justify="left", width=38)
+                match_table.add_column("BM25 Score", justify="right", width=12)
+
+                for i, (chunk_id, score) in enumerate(hits[:5]):
+                    match_table.add_row(f"#{i + 1}", str(chunk_id), f"{score:.4f}")
+                console.print(match_table)
+            else:
+                console.print("[dim]No Tantivy matches found for query.[/dim]")
+
+            console.print("[green]✓[/green] Tantivy lexical probe completed")
+            return
+
+        import bm25s
+        from bm25s.tokenization import Tokenizer
 
         # Tokenize the query
         stemmer: Any = None
@@ -314,12 +360,12 @@ def probe_bm25(
             except Exception as idx_err:
                 console.print(f"[yellow]Could not load BM25 index: {idx_err}[/yellow]")
         else:
-            console.print("[dim]No BM25 index found at data/indexes/bm25/[/dim]")
+            console.print("[dim]No Tantivy or BM25s index found[/dim]")
 
-        console.print("[green]✓[/green] BM25 tokenizer probe completed")
+        console.print("[green]✓[/green] Lexical probe completed")
 
     except Exception as e:
-        console.print(f"[bold red]BM25 probe failed: {e}[/bold red]")
+        console.print(f"[bold red]Lexical probe failed: {e}[/bold red]")
         raise typer.Exit(code=1) from e
 
 

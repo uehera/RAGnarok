@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>RAGnarok</title>
-  <link rel="stylesheet" href="/static/style.css?v=3.8">
+  <link rel="stylesheet" href="/static/style.css?v=3.9">
   <!-- Highlight.js Syntax Highlighting Theme (GitHub Dark, local vendor) -->
   <link rel="stylesheet" href="/static/vendor/github-dark.min.css">
   <!-- KaTeX Mathematical Equations CSS (local vendor) -->
@@ -21,11 +21,11 @@
         </button>
         <div class="brand">
           <span class="brand-title">RAGnarok</span>
-          <span class="status-pill online"><span class="dot"></span>Online</span>
+          <span class="status-pill online" id="headerStatusPill"><span class="dot"></span>Online</span>
         </div>
       </div>
       <div class="header-right">
-        <span class="engine-badge">DuckDB · BM25s · TurboVec · RAES</span>
+        <span class="engine-badge">DuckDB · Tantivy · USearch INT8</span>
         <button id="shortcutsBtn" class="api-link" title="View Keyboard Shortcuts" aria-label="View keyboard shortcuts">Shortcuts (?)</button>
         <a href="/docs" target="_blank" rel="noopener noreferrer" class="api-link" title="OpenAPI Swagger Documentation">API /docs</a>
       </div>
@@ -38,7 +38,7 @@
         <div class="nav-section">
           <h3 class="section-title">Navigation</h3>
           <nav class="nav-menu">
-            <button class="nav-btn active" data-tab="chat" title="Chat (Ctrl+K)" aria-label="Chat">
+            <button class="nav-btn active" data-tab="chat" title="Chat" aria-label="Chat">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
               <span class="nav-label">CHAT</span>
             </button>
@@ -107,7 +107,10 @@
         <section id="chatView" class="view-panel active card">
           <div class="view-header">
             <h2 class="view-title">Chat</h2>
-            <button id="clearChatBtn" class="pill-btn" title="Clear conversation history">Clear History</button>
+            <div class="view-actions">
+              <button id="showEvidenceBtn" class="pill-btn show-evidence-btn" title="Show Evidence Panel" aria-label="Show evidence panel">Show Evidence</button>
+              <button id="clearChatBtn" class="pill-btn" title="Clear conversation history">Clear History</button>
+            </div>
           </div>
 
           <div id="chatMessages" class="chat-messages">
@@ -120,8 +123,8 @@
                   <span>How does DuckDB parent expansion work?</span>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                 </button>
-                <button type="button" class="starter-chip" data-prompt="Explain hybrid search with BM25s and TurboVec.">
-                  <span>Explain hybrid search with BM25s and TurboVec</span>
+                <button type="button" class="starter-chip" data-prompt="Explain hybrid search with Tantivy and USearch INT8.">
+                  <span>Explain hybrid search with Tantivy and USearch INT8</span>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                 </button>
                 <button type="button" class="starter-chip" data-prompt="How are prompt injections intercepted?">
@@ -139,11 +142,11 @@
               <button type="button" id="chatAttachBtn" class="attach-btn" title="Upload Document File (.md, .txt, .pdf)" aria-label="Upload document file">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
-              <input type="file" id="chatFileInput" accept=".md,.txt,.pdf" style="display: none;">
+              <input type="file" id="chatFileInput" accept=".md,.txt,.pdf,.docx,.csv,.tsv,.json,.jsonl,.html,.htm,.py,.js,.ts,.sql,.yaml,.yml,.toml,.sh" style="display: none;">
               <textarea 
                 id="queryInput" 
                 class="chat-textarea has-attach-btn" 
-                placeholder="Ask RAGnarok anything... (Enter to send, Shift+Enter for newline)" 
+                placeholder="Ask RAGnarok anything... (Enter to send)" 
                 rows="1"
                 required
               ></textarea>
@@ -165,10 +168,11 @@
               <span class="header-subdesc">Indexed documents & knowledge storage in DuckDB</span>
             </div>
             <div class="header-actions">
-              <button id="libraryUploadBtn" class="pill-btn accent-action" title="Upload and ingest document(s) (.md, .txt, .pdf)">Upload Document(s)</button>
-              <input type="file" id="libraryFileInput" multiple accept=".md,.txt,.pdf" style="display: none;">
-              <button id="reindexVaultBtn" class="pill-btn" title="Rebuild BM25 and TurboVec search indexes">Rebuild Indexes</button>
+              <button id="libraryUploadBtn" class="pill-btn accent-action" title="Upload and ingest document(s) (.md, .txt, .pdf, .docx, .csv, .json, .html, code)">Upload Document(s)</button>
+              <input type="file" id="libraryFileInput" multiple accept=".md,.txt,.pdf,.docx,.csv,.tsv,.json,.jsonl,.html,.htm,.py,.js,.ts,.sql,.yaml,.yml,.toml,.sh" style="display: none;">
+              <button id="reindexVaultBtn" class="pill-btn" title="Rebuild Tantivy and USearch INT8 search indexes">Rebuild Indexes</button>
               <button id="refreshVaultBtn" class="pill-btn" title="Refresh document list">Refresh</button>
+              <button id="clearLibraryBtn" class="pill-btn" title="Delete all indexed documents, indexes, and quarantine files">Clear Library</button>
             </div>
           </div>
 
@@ -191,10 +195,11 @@
                   <th class="sortable" data-sort="file_size_bytes">Size <span class="sort-icon">↕</span></th>
                   <th class="sortable" data-sort="chunk_count">Indexed Chunks <span class="sort-icon">↕</span></th>
                   <th class="sortable" data-sort="status">Status <span class="sort-icon">↕</span></th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody id="vaultTbody">
-                <tr><td colspan="5" class="loading-td">Loading indexed records...</td></tr>
+                <tr><td colspan="6" class="loading-td">Loading indexed records...</td></tr>
               </tbody>
             </table>
           </div>
@@ -244,25 +249,26 @@
           </div>
         </section>
 
-        <!-- View 4: Operational Telemetry Dashboard -->
+        <!-- View 4: Operational Telemetry Dashboard (3-Tab Redesign) -->
         <section id="metricsView" class="view-panel card" style="display: none;">
           <div class="view-header">
             <div class="title-with-desc">
-              <h2 class="view-title">Operational Telemetry</h2>
-              <span class="header-subdesc">Live RAES-OPT runtime readiness, security enforcement, and stage latency telemetry</span>
+              <h2 class="view-title">Metrics</h2>
+              <span class="header-subdesc">Session activity, corpus health, security shields, and response speed</span>
             </div>
             <div class="header-actions">
-              <button id="downloadReportBtn" class="pill-btn" title="Download operational telemetry report">Download Report</button>
-              <button id="refreshMetricsBtn" class="pill-btn" title="Refresh operational metrics">Refresh</button>
+              <button id="autoRefreshMetricsBtn" class="pill-btn" type="button" title="Toggle 10s auto-refresh">Auto: Off</button>
+              <button id="refreshMetricsBtn" class="pill-btn" type="button" title="Refresh operational metrics">Refresh</button>
+              <button id="downloadReportBtn" class="pill-btn" type="button" title="Download operational telemetry report">Download Report</button>
             </div>
           </div>
 
-          <!-- KPI Summary Cards (Zero fabricated defaults; N/A when unobserved) -->
+          <!-- KPI Summary Cards -->
           <div class="metrics-kpi-grid">
             <div class="metrics-kpi-card">
-              <div class="kpi-label">RAES-OPT Readiness</div>
+              <div class="kpi-label">Engine &amp; Mode</div>
               <div class="kpi-value text-emerald" id="kpiRaesReadiness">Checking...</div>
-              <div class="kpi-sub" id="kpiRaesSub">Config SHA: <strong>N/A</strong></div>
+              <div class="kpi-sub" id="kpiRaesSub">Mode: <strong>N/A</strong></div>
             </div>
             <div class="metrics-kpi-card">
               <div class="kpi-label">Corpus &amp; Indexes</div>
@@ -270,177 +276,189 @@
               <div class="kpi-sub" id="kpiCorpusSub">Chunks: <strong>N/A</strong> &middot; Quarantine: <strong>N/A</strong></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">Requests (Process)</div>
+              <div class="kpi-label">Queries This Session</div>
               <div class="kpi-value text-purple" id="kpiRequestsTotal">0</div>
-              <div class="kpi-sub" id="kpiRequestsSub">Completed: <strong>0</strong> &middot; Failed: <strong>0</strong> &middot; Withheld: <strong>0</strong></div>
+              <div class="kpi-sub" id="kpiRequestsSub">Answered: <strong>0</strong> &middot; Blocked: <strong>0</strong> &middot; Errors: <strong>0</strong></div>
+              <div class="kpi-mix-bar" id="kpiRequestMixBar" aria-hidden="true"></div>
             </div>
             <div class="metrics-kpi-card">
-              <div class="kpi-label">End-to-End p50 Latency</div>
-              <div class="kpi-value text-blue" id="kpiLatencyP50">N/A</div>
-              <div class="kpi-sub" id="kpiLatencySub">p95: <strong>N/A</strong> &middot; Observed: <strong>0</strong></div>
+              <div class="kpi-label">Typical Response Time</div>
+              <div class="kpi-value text-blue" id="kpiLatencyP50">&mdash;</div>
+              <div class="kpi-sub" id="kpiLatencySub">No answered RAG queries yet</div>
             </div>
           </div>
 
-          <!-- Segmented Sub-Tabs (7 Operational Sections) -->
-          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist" aria-label="Operational telemetry categories">
-            <button type="button" role="tab" aria-selected="true" class="metrics-subtab-btn active" data-metrics-tab="overview">System &amp; Corpus</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="security">RAES-OPT &amp; Gateway</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="performance">Lifecycle &amp; Latency</button>
-            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="trace">Trace &amp; Catalog</button>
+          <!-- Streamlined 3-Tab Navigation -->
+          <div class="metrics-subtabs" id="metricsSubtabs" role="tablist" aria-label="Metrics categories">
+            <button type="button" role="tab" aria-selected="true" class="metrics-subtab-btn active" data-metrics-tab="overview">Overview</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="security">Security</button>
+            <button type="button" role="tab" aria-selected="false" class="metrics-subtab-btn" data-metrics-tab="trace">Recent Activity</button>
           </div>
 
-          <!-- Panel 1: Section 1 (System & RAES-OPT Readiness) + Section 2 (Corpus & Index Health) -->
+          <!-- Tab 1: Overview (Visual Charts + Storage & Config Cards) -->
           <div class="metrics-subpanel active" id="metricsPanel-overview">
-            <div class="metrics-table-section">
-              <h3 class="metrics-section-title">1. System &amp; RAES-OPT Readiness</h3>
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Control / Setting</th>
-                      <th>Effective Value</th>
-                      <th>Category</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody id="metricsSystemTbody">
-                    <tr><td colspan="4" class="loading-td">Loading system readiness...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <div class="metrics-table-section">
-              <h3 class="metrics-section-title">2. Corpus &amp; Index Health</h3>
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Storage / Index Component</th>
-                      <th>Observed Value</th>
-                      <th>Detail</th>
-                    </tr>
-                  </thead>
-                  <tbody id="metricsCorpusTbody">
-                    <tr><td colspan="3" class="loading-td">Loading corpus health...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          <!-- Panel 2: Section 3 (RAES-OPT Security & Eligibility) + Section 4 (Gateway & Output Guard) -->
-          <div class="metrics-subpanel" id="metricsPanel-security">
-            <div class="metrics-table-section">
-              <h3 class="metrics-section-title">3. RAES-OPT Security &amp; Eligibility</h3>
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Security Signal / Counter</th>
-                      <th>Observed Value</th>
-                      <th>Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody id="metricsRaesTbody">
-                    <tr><td colspan="3" class="loading-td">Loading RAES-OPT telemetry...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            <div class="metrics-table-section">
-              <h3 class="metrics-section-title">4. Gateway &amp; Output Guard</h3>
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Verification / Guardrail Metric</th>
-                      <th>Observed Value</th>
-                      <th>Semantics</th>
-                    </tr>
-                  </thead>
-                  <tbody id="metricsGatewayTbody">
-                    <tr><td colspan="3" class="loading-td">Loading gateway telemetry...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          <!-- Panel 3: Section 5 (Request Lifecycle) + Section 6 (Stage Latency Profiles) -->
-          <div class="metrics-subpanel" id="metricsPanel-performance">
-            <div class="metrics-charts-two-col">
+            <div class="metrics-charts-overview-grid">
               <div class="chart-card">
                 <div class="chart-header">
-                  <span class="chart-title">5. Request Lifecycle Breakdown</span>
-                  <span class="badge badge-blue">Live</span>
+                  <span class="chart-title">Stage Latency Breakdown (p50 / p95 ms)</span>
+                  <span class="badge badge-blue">RAG Only</span>
                 </div>
+                <div class="chart-container"><canvas id="latencyStageChart"></canvas></div>
+                <div id="latencyEmptyNote" class="chart-empty-note" style="display: none;">Waiting for &ge;2 RAG observations for percentiles.</div>
+              </div>
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="chart-title">Request &amp; Guardrail Mix</span>
+                  <span class="badge badge-purple">Process</span>
+                </div>
+                <div class="chart-container"><canvas id="requestMixChart"></canvas></div>
+              </div>
+            </div>
+
+            <div class="metrics-two-col-cards">
+              <div class="metrics-table-section">
+                <h3 class="metrics-section-title">Storage &amp; Search Indexes</h3>
                 <div class="table-container">
                   <table class="data-table">
                     <thead>
-                      <tr><th>Outcome / Strategy</th><th>Count</th></tr>
+                      <tr>
+                        <th>Component</th>
+                        <th>Value</th>
+                        <th>Detail</th>
+                      </tr>
                     </thead>
-                    <tbody id="metricsLifecycleTbody">
-                      <tr><td colspan="2" class="loading-td">Loading lifecycle counts...</td></tr>
+                    <tbody id="metricsCorpusTbody">
+                      <tr><td colspan="3" class="loading-td">Loading corpus health...</td></tr>
                     </tbody>
                   </table>
                 </div>
               </div>
-              <div class="chart-card">
-                <div class="chart-header">
-                  <span class="chart-title">6. Stage Latency Distribution (p50 / p95 ms)</span>
-                  <span class="badge badge-purple">Chart</span>
+              <div class="metrics-table-section">
+                <h3 class="metrics-section-title">Active Pipeline &amp; Configuration</h3>
+                <div class="table-container">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Control</th>
+                        <th>Value</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="metricsSystemTbody">
+                      <tr><td colspan="3" class="loading-td">Loading system readiness...</td></tr>
+                    </tbody>
+                  </table>
                 </div>
-                <div class="chart-container"><canvas id="latencyStageChart"></canvas></div>
-              </div>
-            </div>
-            <div class="metrics-table-section">
-              <h3 class="metrics-section-title">Stage Latency Table</h3>
-              <div class="table-container">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Pipeline Stage</th>
-                      <th>Samples</th>
-                      <th>Mean (ms)</th>
-                      <th>p50 (ms)</th>
-                      <th>p95 (ms)</th>
-                      <th>Min / Max (ms)</th>
-                    </tr>
-                  </thead>
-                  <tbody id="metricsLatencyTbody">
-                    <tr><td colspan="6" class="loading-td">Loading latency profiles...</td></tr>
-                  </tbody>
-                </table>
               </div>
             </div>
           </div>
 
-          <!-- Panel 4: Section 7 (Recent Sanitized Request Trace & Metric Catalog) -->
+          <!-- Tab 2: Security (4-Way Guardrail Strip + Deep Scoring & Output Checks) -->
+          <div class="metrics-subpanel" id="metricsPanel-security">
+            <div class="guardrail-strip" id="guardrailPipelineStrip">
+              <div class="guardrail-strip-card">
+                <div class="guardrail-strip-label">1. Input Guard</div>
+                <div class="guardrail-strip-value" id="guardInputVal">0 blocked</div>
+                <div class="guardrail-strip-sub">Blocks prompt injection &amp; jailbreaks</div>
+              </div>
+              <div class="guardrail-strip-card">
+                <div class="guardrail-strip-label">2. Document Vault</div>
+                <div class="guardrail-strip-value" id="guardDocVal">0 blocked</div>
+                <div class="guardrail-strip-sub">Scans uploads for hidden text &amp; unsafe links</div>
+              </div>
+              <div class="guardrail-strip-card">
+                <div class="guardrail-strip-label">3. Context Guard</div>
+                <div class="guardrail-strip-value" id="guardContextVal">Active</div>
+                <div class="guardrail-strip-sub">Isolates retrieved text from instructions</div>
+              </div>
+              <div class="guardrail-strip-card">
+                <div class="guardrail-strip-label">4. Output Guard</div>
+                <div class="guardrail-strip-value" id="guardOutputVal">0 redacted</div>
+                <div class="guardrail-strip-sub">Redacts API keys, tokens &amp; personal info</div>
+              </div>
+            </div>
+
+            <div class="metrics-two-col-cards">
+              <div class="metrics-table-section">
+                <h3 class="metrics-section-title">Deep Evidence Scoring</h3>
+                <div class="table-container">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Status</th>
+                        <th>Details</th>
+                      </tr>
+                    </thead>
+                    <tbody id="metricsRaesTbody">
+                      <tr><td colspan="3" class="loading-td">Loading security status...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="metrics-table-section">
+                <h3 class="metrics-section-title">Output &amp; Grounding Checks</h3>
+                <div class="table-container">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Check</th>
+                        <th>Count</th>
+                        <th>What It Means</th>
+                      </tr>
+                    </thead>
+                    <tbody id="metricsGatewayTbody">
+                      <tr><td colspan="3" class="loading-td">Loading output checks...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Recent Activity -->
           <div class="metrics-subpanel" id="metricsPanel-trace">
             <div class="metrics-table-section">
-              <h3 class="metrics-section-title">7. Recent Sanitized Request Trace (Last 20)</h3>
+              <h3 class="metrics-section-title">Stage Timing Breakdown</h3>
               <div class="table-container">
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th>Timestamp (UTC)</th>
-                      <th>Route</th>
-                      <th>Strategy</th>
-                      <th>Enforcement</th>
-                      <th>Registry</th>
-                      <th>Selected / Rejected</th>
-                      <th>Latency (ms)</th>
+                      <th>Stage</th>
+                      <th>Runs</th>
+                      <th>Average (ms)</th>
+                      <th>Median (ms)</th>
+                      <th>Slowest 5% (ms)</th>
+                      <th>Min / Max (ms)</th>
                     </tr>
                   </thead>
-                  <tbody id="metricsTraceTbody">
-                    <tr><td colspan="7" class="loading-td">No requests recorded in this process yet.</td></tr>
+                  <tbody id="metricsLatencyTbody">
+                    <tr><td colspan="6" class="loading-td">Loading timing breakdown...</td></tr>
                   </tbody>
                 </table>
               </div>
             </div>
             <div class="metrics-table-section">
-              <h3 class="metrics-section-title">Canonical Operational Metric Catalog</h3>
+              <h3 class="metrics-section-title">Recent Queries (Last 20)</h3>
               <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Time (UTC)</th>
+                      <th>Mode</th>
+                      <th>Outcome</th>
+                      <th>Response Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="metricsTraceTbody">
+                    <tr><td colspan="4" class="loading-td">No queries recorded in this session yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <details class="catalog-drawer">
+              <summary class="catalog-drawer-summary">Developer Metric Reference</summary>
+              <div class="table-container" style="margin-top: 0.75rem;">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -455,7 +473,7 @@
                   </tbody>
                 </table>
               </div>
-            </div>
+            </details>
           </div>
         </section>
       </main>
@@ -569,6 +587,6 @@
   <!-- Chart.js: Modern Interactive Graphs & Line Charts (local vendor) -->
   <script src="/static/vendor/chart.umd.min.js"></script>
 
-  <script src="/static/app.js?v=3.7"></script>
+  <script src="/static/app.js?v=3.8"></script>
 </body>
 </html>

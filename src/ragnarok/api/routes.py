@@ -21,20 +21,22 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
+import os
 import time
+from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ragnarok.core.config import SelfRagConfig, load_config, resolve_repo_path
 from ragnarok.core.exceptions import RaesEnforcementError
 from ragnarok.core.telemetry import (
     begin_operational_request,
+    build_sanitized_error_payload,
     enrich_telemetry_with_gateway,
     get_metric_catalog,
     get_operational_metrics_snapshot,
@@ -56,6 +58,17 @@ from ragnarok.storage.database import get_db_pool, inspect_corpus_and_index_heal
 from ragnarok.storage.repository import RelationalRepository
 
 logger = structlog.get_logger(__name__)
+_GUARDRAILS_CACHE: dict[str, GuardrailsService] = {}
+
+
+def _get_shared_guardrails(config: Any) -> GuardrailsService:
+    """Reuse GuardrailsService per serialized guardrails config within the process."""
+    key = config.guardrails.model_dump_json()
+    svc = _GUARDRAILS_CACHE.get(key)
+    if svc is None:
+        svc = GuardrailsService.from_config(config=config)
+        _GUARDRAILS_CACHE[key] = svc
+    return svc
 router = APIRouter(prefix="/api")
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB upload safety cap
@@ -108,6 +121,66 @@ def get_health() -> dict[str, str]:
     return {"status": "ok", "service": "ragnarok-api", "version": "1.0.0"}
 
 
+@router.get("/warmup")
+def get_warmup() -> dict[str, Any]:
+    """Return non-blocking background model warmup status."""
+    from ragnarok.retrieval.pipeline import get_warmup_status
+
+    cfg = load_config()
+    status = dict(get_warmup_status())
+    status["raes_enabled"] = bool(cfg.raes.enabled)
+    status["indexing_backend"] = cfg.indexing.backend
+    status["active_model"] = cfg.generation.model
+    status["provider_configured"] = bool(
+        cfg.secrets.gemini_api_key
+        or cfg.secrets.groq_api_key
+        or cfg.secrets.openai_api_key
+        or cfg.secrets.anthropic_api_key
+        or os.environ.get("OPENROUTER_API_KEY")
+        or os.environ.get("OLLAMA_BASE_URL")
+        or cfg.generation.model.startswith(("ollama/", "ollama_chat/", "vllm/", "lm_studio/"))
+    )
+    return status
+
+
+@router.get("/ready")
+def get_ready() -> Response:
+    """Readiness probe checking DuckDB, retrieval indexes, and RAES-OPT model availability."""
+    from ragnarok.raes.raes_opt_config import check_raes_opt_readiness
+
+    config = load_config()
+    health = inspect_corpus_and_index_health(
+        db_path=resolve_repo_path(config.secrets.db_path),
+        bm25_path=resolve_repo_path("data/indexes/bm25"),
+        dense_path=resolve_repo_path("data/indexes/dense"),
+        quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
+    )
+    readiness = check_raes_opt_readiness()
+    db_ok = health.get("db_status") == "ok"
+    raes_ok = bool(readiness.get("raes_opt_ready")) if config.raes.enabled else True
+    ready = bool(db_ok and raes_ok)
+    body = {
+        "status": "ready" if ready else "degraded",
+        "ready": ready,
+        "db_status": health.get("db_status"),
+        "corpus_ready": health.get("corpus_ready"),
+        "bm25_index_ready": health.get("bm25_index_ready"),
+        "dense_index_ready": health.get("dense_index_ready"),
+        "raes_opt_ready": bool(readiness.get("raes_opt_ready")),
+        "raes_error": readiness.get("error"),
+        "provider_configured": bool(
+            config.secrets.gemini_api_key
+            or config.secrets.groq_api_key
+            or config.secrets.openai_api_key
+            or config.secrets.anthropic_api_key
+            or os.environ.get("OPENROUTER_API_KEY")
+            or config.generation.model.startswith(("ollama/", "ollama_chat/", "vllm/", "lm_studio/"))
+        ),
+        "generation_model": config.generation.model,
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=body)
+
+
 @router.get("/stats")
 def get_stats() -> dict[str, Any]:
     """Returns repository stats: document counts, chunks, and index status."""
@@ -119,6 +192,10 @@ def get_stats() -> dict[str, Any]:
         quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
     )
 
+    use_tantivy_usearch = (
+        config.indexing.backend == "tantivy_usearch" and not config.raes.enabled
+    )
+
     return {
         "status": "online",
         "app_name": config.general.app_name,
@@ -126,8 +203,12 @@ def get_stats() -> dict[str, Any]:
         "database": "DuckDB",
         "db_status": health["db_status"],
         "db_error": health["db_error"],
-        "dense_engine": "TurboVec (384-d)",
-        "lexical_engine": "BM25s",
+        "dense_engine": (
+            f"USearch {config.indexing.usearch_dtype.upper()} ({config.dense_retrieval.vector_dimension}-d)"
+            if use_tantivy_usearch
+            else f"TurboVec ({config.dense_retrieval.vector_dimension}-d)"
+        ),
+        "lexical_engine": "Tantivy" if use_tantivy_usearch else "BM25s",
         "document_count": health["document_count"],
         "parent_chunk_count": health["parent_chunk_count"],
         "chunk_count": health["child_chunk_count"],
@@ -164,10 +245,10 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
     req_start = time.perf_counter()
     begin_operational_request()
     config = load_config()
-    guard_service = GuardrailsService.from_config(config=config)
+    guard_service = _get_shared_guardrails(config)
 
     # 1. Input Guardrails Check
-    guard_decision = guard_service.validate_input(req.query)
+    guard_decision = guard_service.validate_input(req.query, history=req.history)
     if not guard_decision.is_safe or (
         config.guardrails.strict_mode and not guard_decision.is_topical
     ):
@@ -286,6 +367,33 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
             "self_rag_reasoning": self_rag_reasoning,
         }
 
+    from ragnarok.core.conversational import match_instant_reply
+
+    instant = match_instant_reply(req.query)
+    if instant is not None:
+        record_operational_event(
+            route="/api/query",
+            strategy="instant",
+            terminal_outcome="completed",
+            completed=True,
+            failed=False,
+            is_grounded=False,
+            total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+            generation_latency_ms=0.0,
+            from_in_progress=True,
+        )
+        return {
+            "is_safe": True,
+            "answer": instant.reply,
+            "citations": [],
+            "evidence": [],
+            "model_used": "instant-predefined",
+            "is_grounded": False,
+            "secrets_redacted": [],
+            "knowledge_type": "CONVERSATIONAL",
+            "instant_intent": instant.intent,
+        }
+
     # 3. Retrieval & Context Assembly
     effective_budget = req.budget if req.budget > 0 else config.context_management.max_tokens
     try:
@@ -297,6 +405,38 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
             budget=effective_budget,
             multi_hop=req.multi_hop,
         )
+
+        if not getattr(context_payload, "context_blocks", None):
+            from ragnarok.core.conversational import match_empty_corpus_overview
+
+            overview = match_empty_corpus_overview(req.query)
+            if overview is not None:
+                record_operational_event(
+                    route="/api/query",
+                    strategy=req.strategy,
+                    terminal_outcome="completed",
+                    completed=True,
+                    failed=False,
+                    empty_context_abstained=False,
+                    model_abstained=False,
+                    is_grounded=False,
+                    candidate_count=len(candidates),
+                    parent_count=0,
+                    timings=timings,
+                    total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                    generation_latency_ms=0.0,
+                    from_in_progress=True,
+                )
+                return {
+                    "is_safe": True,
+                    "answer": overview,
+                    "citations": [],
+                    "evidence": [],
+                    "model_used": "built-in-overview",
+                    "is_grounded": False,
+                    "secrets_redacted": [],
+                    "knowledge_type": "SYSTEM_OVERVIEW",
+                }
 
         # 4. Guarded Generation via Universal Generation Gateway
         bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
@@ -482,6 +622,34 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         from_in_progress=True,
     )
 
+    from ragnarok.generation.citations import compute_citation_coverage
+    from ragnarok.guardrails.output_guard import (
+        build_provenance_receipt,
+        verify_numeric_citation_integrity,
+    )
+
+    citation_coverage = (
+        compute_citation_coverage(response.answer) if supporting_evidence else None
+    )
+
+    unverified_numbers = (
+        verify_numeric_citation_integrity(
+            response.answer, [str(e.get("content", "")) for e in supporting_evidence]
+        )
+        if supporting_evidence
+        else []
+    )
+    provenance_receipt = (
+        build_provenance_receipt(
+            query=req.query,
+            evidence_cards=supporting_evidence,
+            citations=citations_data,
+            model_used=response.model_used,
+        )
+        if supporting_evidence
+        else None
+    )
+
     return {
         "is_safe": True,
         "answer": response.answer,
@@ -493,6 +661,9 @@ def execute_query_sync(req: QueryRequest) -> dict[str, Any]:
         "knowledge_type": knowledge_type,
         "retrieval_metrics": retrieval_metrics,
         "raes_telemetry": final_telemetry,
+        "unverified_numbers": unverified_numbers,
+        "provenance_receipt": provenance_receipt,
+        "citation_coverage": citation_coverage,
     }
 
 
@@ -502,13 +673,13 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
     req_start = time.perf_counter()
     begin_operational_request()
     config = load_config()
-    guard_service = GuardrailsService.from_config(config=config)
+    guard_service = _get_shared_guardrails(config)
 
     async def event_generator():
         terminal_recorded = False
         try:
             # 1. Input Guardrails Check (async Tier-2 non-blocking)
-            guard_decision = await guard_service.validate_input_async(req.query)
+            guard_decision = await guard_service.validate_input_async(req.query, history=req.history)
             if not guard_decision.is_safe or (
                 config.guardrails.strict_mode and not guard_decision.is_topical
             ):
@@ -558,10 +729,63 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
 
             loop = asyncio.get_running_loop()
 
-            # 2. Self-RAG Decision Gate (if enabled)
+            from ragnarok.core.conversational import (
+                match_empty_corpus_overview,
+                match_instant_reply,
+            )
+            from ragnarok.guardrails.input_guard import is_trivial_greeting
+
+            instant = match_instant_reply(req.query)
+            if instant is not None:
+                yield f"data: {json.dumps({'type': 'token', 'token': instant.reply})}\n\n"
+                record_operational_event(
+                    route="/api/chat/stream",
+                    strategy="instant",
+                    terminal_outcome="completed",
+                    completed=True,
+                    failed=False,
+                    empty_context_abstained=False,
+                    model_abstained=False,
+                    is_grounded=False,
+                    total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                    generation_latency_ms=0.0,
+                    from_in_progress=True,
+                )
+                terminal_recorded = True
+                instant_payload = {
+                    "type": "done",
+                    "answer": instant.reply,
+                    "citations": [],
+                    "evidence": [],
+                    "model_used": "instant-predefined",
+                    "is_grounded": False,
+                    "secrets_redacted": [],
+                    "knowledge_type": "CONVERSATIONAL",
+                    "instant_intent": instant.intent,
+                    "retrieval_metrics": {
+                        "latency_ms": 0.0,
+                        "latency_formatted": "0ms (Instant)",
+                        "retrieval_ms": 0.0,
+                        "rerank_ms": 0.0,
+                        "raes_context_ms": 0.0,
+                        "pipeline_total_ms": 0.0,
+                        "strategy": "INSTANT (NO LLM)",
+                        "chunks": "0 (Retrieval skipped)",
+                        "candidate_count": 0,
+                        "parent_count": 0,
+                    },
+                    "raes_telemetry": None,
+                }
+                yield f"data: {json.dumps(instant_payload)}\n\n"
+                yield "data: [DONE]\n\n"
+                return
+
+            is_conversational = is_trivial_greeting(req.query)
+
+            # 2. Self-RAG Decision Gate (if enabled and not a trivial greeting)
             self_rag_decision = None
             self_rag_reasoning = ""
-            if req.self_rag:
+            if req.self_rag and not is_conversational:
                 gate = SelfRagGate(
                     config=config.self_rag if config.self_rag.enabled else SelfRagConfig(enabled=True)
                 )
@@ -570,14 +794,14 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 self_rag_reasoning = sr_result.reasoning
                 yield f"data: {json.dumps({'type': 'self_rag', 'decision': self_rag_decision, 'reasoning': self_rag_reasoning})}\n\n"
 
-            # 3. Retrieval & Context Assembly (Bypassed if DIRECT_GENERATE)
+            # 3. Retrieval & Context Assembly (Bypassed if conversational or DIRECT_GENERATE)
             evidence_cards: list[dict[str, Any]] = []
             timings: dict[str, float] = {}
             candidates: list[Any] = []
             context_payload: Any = None
             gateway = UniversalGenerationGateway.from_config(config=config)
 
-            if self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
+            if is_conversational or self_rag_decision == SelfRagDecision.DIRECT_GENERATE.value:
                 gw_req = GenerationGatewayRequest(
                     query=req.query,
                     mode="direct_parametric",
@@ -586,10 +810,16 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 )
             else:
                 try:
+                    yield f"data: {json.dumps({'type': 'status', 'status': 'Retrieving & screening evidence...'})}\n\n"
                     effective_budget = (
                         req.budget if req.budget > 0 else config.context_management.max_tokens
                     )
-                    context_payload, candidates, timings = await loop.run_in_executor(
+                    status_queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+                    def _emit_status(msg: str) -> None:
+                        loop.call_soon_threadsafe(status_queue.put_nowait, msg)
+
+                    retrieval_future = loop.run_in_executor(
                         None,
                         lambda: retrieve_and_assemble_context(
                             query=req.query,
@@ -598,8 +828,18 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                             rerank=req.rerank,
                             budget=effective_budget,
                             multi_hop=req.multi_hop,
+                            status_callback=_emit_status,
                         ),
                     )
+                    retrieval_future.add_done_callback(
+                        lambda _f: loop.call_soon_threadsafe(status_queue.put_nowait, None)
+                    )
+                    while True:
+                        stage_msg = await status_queue.get()
+                        if stage_msg is None:
+                            break
+                        yield f"data: {json.dumps({'type': 'status', 'status': stage_msg})}\n\n"
+                    context_payload, candidates, timings = await retrieval_future
 
                     for b in getattr(context_payload, "context_blocks", []):
                         from ragnarok.context.formatter import format_heading_path
@@ -614,6 +854,59 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                                 "best_child_rank": b.best_child_rank,
                             }
                         )
+
+                    # 3b. Built-in overview fallback when corpus has no matching chunks for RAES overview queries
+                    if not evidence_cards:
+                        overview = match_empty_corpus_overview(req.query)
+                        if overview is not None:
+                            stage_retrieval_ms = round(float(timings.get("retrieval_ms", 0.0)), 1)
+                            stage_rerank_ms = round(float(timings.get("rerank_ms", 0.0)), 1)
+                            stage_context_ms = round(float(timings.get("context_ms", 0.0)), 1)
+                            total_pipeline_ms = round(sum(timings.values()), 1) if timings else 0.0
+                            yield f"data: {json.dumps({'type': 'token', 'token': overview})}\n\n"
+                            record_operational_event(
+                                route="/api/chat/stream",
+                                strategy=req.strategy,
+                                terminal_outcome="completed",
+                                completed=True,
+                                failed=False,
+                                empty_context_abstained=False,
+                                model_abstained=False,
+                                is_grounded=False,
+                                candidate_count=len(candidates),
+                                parent_count=0,
+                                timings=timings,
+                                total_latency_ms=(time.perf_counter() - req_start) * 1000.0,
+                                generation_latency_ms=0.0,
+                                from_in_progress=True,
+                            )
+                            terminal_recorded = True
+                            overview_payload = {
+                                "type": "done",
+                                "answer": overview,
+                                "citations": [],
+                                "evidence": [],
+                                "model_used": "built-in-overview",
+                                "is_grounded": False,
+                                "secrets_redacted": [],
+                                "knowledge_type": "SYSTEM_OVERVIEW",
+                                "retrieval_metrics": {
+                                    "latency_ms": stage_retrieval_ms,
+                                    "latency_formatted": f"{stage_retrieval_ms}ms",
+                                    "retrieval_ms": stage_retrieval_ms,
+                                    "rerank_ms": stage_rerank_ms,
+                                    "raes_context_ms": stage_context_ms,
+                                    "pipeline_total_ms": total_pipeline_ms,
+                                    "strategy": "SYSTEM OVERVIEW (EMPTY CORPUS)",
+                                    "chunks": "0 (Built-in overview)",
+                                    "candidate_count": len(candidates),
+                                    "parent_count": 0,
+                                },
+                                "raes_telemetry": None,
+                            }
+                            yield f"data: {json.dumps(overview_payload)}\n\n"
+                            yield "data: [DONE]\n\n"
+                            return
 
                     bundle, registry, allow_unverified = resolve_gateway_bundle_and_registry(
                         context_payload, config
@@ -644,16 +937,13 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                     )
                     terminal_recorded = True
                     logger.warning("Streaming query blocked by security enforcement", error_code=code)
-                    err_payload = {
-                        "type": "error",
-                        "code": code,
-                        "message": f"{safe_msg} ({code})",
-                    }
+                    err_payload = build_sanitized_error_payload(sec_exc, stage="security_screening")
                     yield f"data: {json.dumps(err_payload)}\n\n"
                     yield "data: [DONE]\n\n"
                     return
 
             # 4. Stream Synthesis via Universal Generation Gateway (enforces OutputGuard)
+            yield f"data: {json.dumps({'type': 'status', 'status': 'Generating & verifying response...'})}\n\n"
             gen_start = time.perf_counter()
             final_result: Any = None
             async for event in gateway.execute_stream(gw_req, stream_fn=stream_with_fallback):
@@ -692,18 +982,30 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                     "personal phone",
                 )
             )
+            grounded_flag = bool(
+                response.output_guard_decision.is_grounded
+                if response.output_guard_decision is not None
+                else True
+            )
             if supporting_evidence:
                 knowledge_type = "CORPUS_GROUNDED"
+            elif is_conversational:
+                knowledge_type = "CONVERSATIONAL"
             elif self_rag_decision == "DIRECT_GENERATE":
                 knowledge_type = "PARAMETRIC"
             elif is_pii_policy_refusal:
                 knowledge_type = "PII_REDACTED"
             elif not evidence_cards:
                 knowledge_type = "EMPTY_CORPUS"
+            elif grounded_flag and not _is_model_abstention(cleaned_answer, empty_context=False):
+                knowledge_type = "RETRIEVED_UNCITED"
             else:
                 knowledge_type = "UNGROUNDED_WARNING"
 
-            retrieval_ms = round(sum(timings.values()), 1) if timings else 0.0
+            stage_retrieval_ms = round(float(timings.get("retrieval_ms", 0.0)), 1)
+            stage_rerank_ms = round(float(timings.get("rerank_ms", 0.0)), 1)
+            stage_context_ms = round(float(timings.get("context_ms", 0.0)), 1)
+            total_pipeline_ms = round(sum(timings.values()), 1) if timings else 0.0
             strategy_label = req.strategy.upper() + (" + RERANK" if req.rerank else "")
             candidate_count = len(candidates)
             parent_count = (
@@ -717,21 +1019,31 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
 
             retrieval_metrics = (
                 {
-                    "latency_ms": retrieval_ms,
-                    "latency_formatted": f"{retrieval_ms}ms",
+                    "latency_ms": 0.0,
+                    "latency_formatted": "0ms (Conversational)"
+                    if is_conversational
+                    else "0ms (Parametric)",
+                    "retrieval_ms": 0.0,
+                    "rerank_ms": 0.0,
+                    "raes_context_ms": 0.0,
+                    "pipeline_total_ms": 0.0,
+                    "strategy": "CONVERSATIONAL" if is_conversational else "DIRECT (SELF-RAG)",
+                    "chunks": "0 (Retrieval skipped)" if is_conversational else "0 (Bypassed)",
+                    "candidate_count": 0,
+                    "parent_count": 0,
+                }
+                if (is_conversational or self_rag_decision == "DIRECT_GENERATE")
+                else {
+                    "latency_ms": stage_retrieval_ms,
+                    "latency_formatted": f"{stage_retrieval_ms}ms",
+                    "retrieval_ms": stage_retrieval_ms,
+                    "rerank_ms": stage_rerank_ms,
+                    "raes_context_ms": stage_context_ms,
+                    "pipeline_total_ms": total_pipeline_ms,
                     "strategy": strategy_label,
                     "chunks": chunks_str,
                     "candidate_count": candidate_count,
                     "parent_count": parent_count,
-                }
-                if self_rag_decision != "DIRECT_GENERATE"
-                else {
-                    "latency_ms": 0.0,
-                    "latency_formatted": "0ms (Parametric)",
-                    "strategy": "DIRECT (SELF-RAG)",
-                    "chunks": "0 (Bypassed)",
-                    "candidate_count": 0,
-                    "parent_count": 0,
                 }
             )
 
@@ -743,7 +1055,9 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                     bundle=gw_req.evidence_bundle,
                     gw_res=final_result,
                 )
-                if self_rag_decision != "DIRECT_GENERATE" and gw_req.evidence_bundle is not None
+                if not is_conversational
+                and self_rag_decision != "DIRECT_GENERATE"
+                and gw_req.evidence_bundle is not None
                 else None
             )
             withheld_flag = bool(
@@ -755,7 +1069,11 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 if response.output_guard_decision is not None
                 else True
             )
-            empty_ctx_flag = bool(parent_count == 0 and self_rag_decision != "DIRECT_GENERATE")
+            empty_ctx_flag = bool(
+                parent_count == 0
+                and not is_conversational
+                and self_rag_decision != "DIRECT_GENERATE"
+            )
             record_operational_event(
                 route="/api/chat/stream",
                 strategy=req.strategy,
@@ -775,7 +1093,68 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 raes_telemetry=final_telemetry,
                 from_in_progress=True,
             )
+            try:
+                from ragnarok.evidence import EvidenceRegistry
+
+                reg = EvidenceRegistry(
+                    get_db_pool(db_path=str(resolve_repo_path(config.secrets.db_path)))
+                )
+                reg.ensure_schema()
+                reg.record_query_execution(
+                    query_id=uuid4(),
+                    interface="ui",
+                    strategy=req.strategy,
+                    rerank_enabled=bool(req.rerank),
+                    multi_hop_enabled=bool(req.multi_hop),
+                    model_used=model_used,
+                    fallback_triggered=bool(fallback_triggered),
+                    terminal_outcome="completed",
+                    retrieval_ms=stage_retrieval_ms,
+                    rerank_ms=stage_rerank_ms,
+                    raes_context_ms=stage_context_ms,
+                    generation_ms=round(gen_ms, 2),
+                    total_latency_ms=round((time.perf_counter() - req_start) * 1000.0, 2),
+                    candidates_count=candidate_count,
+                    selected_parents_count=parent_count,
+                    withheld=bool(withheld_flag),
+                    secrets_redacted_count=len(response.secrets_redacted or []),
+                    gateway_bundle_hash=(
+                        final_telemetry.get("raes_opt_config_sha256")
+                        if isinstance(final_telemetry, dict)
+                        else None
+                    ),
+                )
+            except Exception:
+                pass
             terminal_recorded = True
+
+            from ragnarok.generation.citations import compute_citation_coverage
+            from ragnarok.guardrails.output_guard import (
+                build_provenance_receipt,
+                verify_numeric_citation_integrity,
+            )
+
+            citation_coverage = (
+                compute_citation_coverage(cleaned_answer) if supporting_evidence else None
+            )
+
+            unverified_numbers = (
+                verify_numeric_citation_integrity(
+                    cleaned_answer, [str(e.get("content", "")) for e in supporting_evidence]
+                )
+                if supporting_evidence
+                else []
+            )
+            provenance_receipt = (
+                build_provenance_receipt(
+                    query=req.query,
+                    evidence_cards=supporting_evidence,
+                    citations=citations_data,
+                    model_used=model_used,
+                )
+                if supporting_evidence
+                else None
+            )
 
             done_payload = {
                 "type": "done",
@@ -791,6 +1170,9 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 "knowledge_type": knowledge_type,
                 "retrieval_metrics": retrieval_metrics,
                 "raes_telemetry": final_telemetry,
+                "unverified_numbers": unverified_numbers,
+                "provenance_receipt": provenance_receipt,
+                "citation_coverage": citation_coverage,
             }
             yield f"data: {json.dumps(done_payload)}\n\n"
             yield "data: [DONE]\n\n"
@@ -837,11 +1219,74 @@ async def chat_stream(req: QueryRequest) -> StreamingResponse:
                 error_code=code,
                 error_type=type(exc).__name__,
             )
-            err_payload = {"type": "error", "code": code, "message": f"{safe_msg} ({code})"}
+            err_payload = build_sanitized_error_payload(exc, stage="generation")
             yield f"data: {json.dumps(err_payload)}\n\n"
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.delete("/library")
+def clear_library() -> dict[str, Any]:
+    """Purge all indexed documents, chunks, indexes, and quarantine files."""
+    from ragnarok.storage.database import clear_library_corpus
+
+    config = load_config()
+    try:
+        result = clear_library_corpus(
+            db_path=resolve_repo_path(config.secrets.db_path),
+            bm25_path=resolve_repo_path("data/indexes/bm25"),
+            dense_path=resolve_repo_path("data/indexes/dense"),
+            quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
+            extra_dirs=(
+                resolve_repo_path(config.indexing.tantivy_dir),
+                resolve_repo_path(config.indexing.usearch_path).parent,
+                resolve_repo_path("data/parsed"),
+                resolve_repo_path("data/raw"),
+                resolve_repo_path("data/staging"),
+                resolve_repo_path("data/uploads"),
+            ),
+        )
+        return {"status": "cleared", **result}
+    except Exception as exc:
+        logger.error("Failed to clear library", error=str(exc))
+        raise HTTPException(
+            status_code=500, detail="Failed to clear the document library."
+        ) from exc
+
+
+@router.delete("/documents/{document_id}")
+async def delete_document_by_id(document_id: str) -> dict[str, Any]:
+    """Delete a specific document and its chunks from DuckDB and sync search indexes."""
+    from uuid import UUID
+
+    try:
+        doc_uuid = UUID(document_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid document_id UUID.") from exc
+
+    config = load_config()
+    pool = get_db_pool(db_path=config.secrets.db_path)
+    repo = RelationalRepository(pool)
+    vector_keys, _ = repo.get_document_index_keys(doc_uuid)
+    deleted = repo.delete_document(doc_uuid)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    from ragnarok.indexing.reindexer import ReindexService
+    from ragnarok.retrieval.pipeline import clear_index_cache
+
+    clear_index_cache()
+    reindexer = ReindexService(repository=repo, config=config)
+    loop = asyncio.get_running_loop()
+    count = await loop.run_in_executor(
+        None, lambda: reindexer.delete_document_from_indexes(doc_uuid, vector_keys)
+    )
+    return {
+        "status": "deleted",
+        "document_id": str(doc_uuid),
+        "indexed_chunks": count,
+    }
 
 
 @router.get("/documents")
@@ -877,7 +1322,7 @@ def list_documents() -> list[dict[str, Any]]:
 
 @router.post("/reindex")
 async def trigger_reindex() -> dict[str, Any]:
-    """Rebuilds BM25 and TurboVec search indexes from all stored chunks in DuckDB."""
+    """Rebuilds lexical and dense search indexes from all stored chunks in DuckDB."""
     config = load_config()
     try:
         pool = get_db_pool(db_path=config.secrets.db_path)
@@ -887,10 +1332,14 @@ async def trigger_reindex() -> dict[str, Any]:
         reindexer = ReindexService(repository=repo, config=config)
         loop = asyncio.get_running_loop()
         count = await loop.run_in_executor(None, reindexer.reindex_all)
+        use_tantivy_usearch = (
+            config.indexing.backend == "tantivy_usearch" and not config.raes.enabled
+        )
+        engine_label = "Tantivy and USearch INT8" if use_tantivy_usearch else "BM25s and TurboVec"
         return {
             "status": "success",
             "indexed_chunks": count,
-            "message": f"Successfully reindexed {count} chunks into BM25 and TurboVec.",
+            "message": f"Successfully reindexed {count} chunks into {engine_label}.",
         }
     except Exception as exc:
         logger.error("Reindex failed", error_code="REINDEX_FAILED", error_type=type(exc).__name__)
@@ -934,18 +1383,59 @@ async def upload_and_ingest(file: UploadFile = File(...)) -> dict[str, Any]:
 
         # Immediately sync search indexes incrementally so the document is 100% ready to use
         if doc is not None and doc.document_id:
-            indexed_chunks = await loop.run_in_executor(
+            total_corpus_chunks = await loop.run_in_executor(
                 None, lambda: pipeline.reindex_document(doc.document_id)
             )
+            doc_chunks = len(repo.get_child_chunks(doc.document_id))
+            if config.raes.enabled:
+                def _prescore_doc() -> None:
+                    try:
+                        import hashlib
+                        from ragnarok.evidence import EvidenceRegistry, compute_normalized_passage_hash
+                        from ragnarok.guardrails.normalization import normalize_for_injection_classifier
+                        from ragnarok.raes.raes_opt_config import get_shared_raes_opt_components
+
+                        parents = repo.get_parent_chunks(doc.document_id)
+                        if not parents:
+                            return
+                        comp = get_shared_raes_opt_components(local_files_only=True)
+                        fp = comp.get("feature_pipeline")
+                        inj_cls = getattr(fp, "injection_classifier", None)
+                        if fp is None or inj_cls is None or not hasattr(fp, "prewarm_injection_cache"):
+                            return
+                        reg = EvidenceRegistry(pool)
+                        reg.ensure_schema()
+                        all_j10_texts = (
+                            fp.collect_j10_texts([p.content for p in parents])
+                            if hasattr(fp, "collect_j10_texts")
+                            else [normalize_for_injection_classifier(p.content) for p in parents]
+                        )
+                        fp.prewarm_injection_cache(all_j10_texts)
+                        m_id = str(getattr(inj_cls, "model_name", "") or "")
+                        m_rev = str(getattr(inj_cls, "revision", "main") or "main")
+                        entries = []
+                        for n_txt in all_j10_texts:
+                            if n_txt and n_txt in fp._injection_score_cache and m_id:
+                                n_hash = compute_normalized_passage_hash(n_txt)
+                                c_key = hashlib.sha256(f"{n_hash}:{m_id}:{m_rev}".encode("utf-8")).hexdigest()
+                                entries.append((c_key, n_hash, m_id, m_rev, float(fp._injection_score_cache[n_txt])))
+                        if entries:
+                            reg.put_injection_cache_batch(entries)
+                    except Exception:
+                        pass
+
+                await loop.run_in_executor(None, _prescore_doc)
         else:
-            indexed_chunks = await loop.run_in_executor(None, pipeline.reindex)
+            total_corpus_chunks = await loop.run_in_executor(None, pipeline.reindex)
+            doc_chunks = total_corpus_chunks
 
         return {
             "status": "success",
-            "message": f"Successfully ingested and synced '{display_name}' ({indexed_chunks} chunks indexed and ready).",
+            "message": f"Successfully ingested and synced '{display_name}' ({doc_chunks} chunks indexed and ready).",
             "document_id": str(doc.document_id) if doc else None,
             "filename": display_name,
-            "indexed_chunks": indexed_chunks,
+            "indexed_chunks": doc_chunks,
+            "total_corpus_chunks": total_corpus_chunks,
         }
 
     except Exception as exc:
@@ -1071,6 +1561,7 @@ def _build_operational_metrics_payload() -> dict[str, Any]:
             "app_name": cfg.general.app_name,
             "environment": cfg.general.environment,
             "architecture": "RAES-OPT",
+            "indexing_backend": cfg.indexing.backend,
             "config_sha256": readiness.get("config_sha256"),
             "raes_opt_ready": bool(readiness.get("raes_opt_ready")),
             "corpus_ready": bool(health["corpus_ready"]),

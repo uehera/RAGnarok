@@ -22,7 +22,29 @@ from ragnarok.storage.database import close_all_pools
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Manages shared DuckDB pool lifecycle across FastAPI startup/shutdown."""
+    """Manages shared DuckDB pool lifecycle and non-blocking model warmup."""
+    import os
+
+    if os.environ.get("RAGNAROK_FORBID_PROD_DB") != "1":
+        try:
+            from ragnarok.core.config import resolve_repo_path
+            from ragnarok.evidence import EvidenceRegistry
+            from ragnarok.storage.database import get_db_pool
+
+            cfg = load_config()
+            pool = get_db_pool(db_path=str(resolve_repo_path(cfg.secrets.db_path)))
+            EvidenceRegistry(pool).ensure_schema()
+
+            from ragnarok.indexing.reindexer import sync_indexes_if_needed
+
+            sync_indexes_if_needed(pool, cfg)
+        except Exception:
+            pass
+
+    from ragnarok.retrieval.pipeline import start_background_warmup
+
+    start_background_warmup()
+
     yield
     close_all_pools()
 
@@ -49,6 +71,18 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        """Return structured JSON errors without leaking internal tracebacks."""
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "Internal server error",
+                "error_type": type(exc).__name__,
+                "path": request.url.path,
+            },
+        )
 
     @app.middleware("http")
     async def enforce_optional_api_key(request: Request, call_next):

@@ -41,6 +41,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const evidenceStatusBadge = document.getElementById("evidenceStatusBadge");
   const sidebarEvidence = document.getElementById("sidebarEvidence");
   const toggleEvidenceBtn = document.getElementById("toggleEvidenceBtn");
+  const showEvidenceBtn = document.getElementById("showEvidenceBtn");
   const retrievalMetricsPanel = document.getElementById("retrievalMetricsPanel");
   const metricLatency = document.getElementById("metricLatency");
   const metricStrategy = document.getElementById("metricStrategy");
@@ -60,6 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Vault & Library DOM
   const reindexVaultBtn = document.getElementById("reindexVaultBtn");
   const refreshVaultBtn = document.getElementById("refreshVaultBtn");
+  const clearLibraryBtn = document.getElementById("clearLibraryBtn");
   const libraryUploadBtn = document.getElementById("libraryUploadBtn");
   const libraryFileInput = document.getElementById("libraryFileInput");
   const libraryUploadStatus = document.getElementById("libraryUploadStatus");
@@ -110,9 +112,32 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function setEvidenceCollapsed(collapsed) {
+    if (!mainLayout) return;
+    if (collapsed && showEvidenceBtn && sidebarEvidence?.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    mainLayout.classList.toggle("evidence-collapsed", collapsed);
+    if (sidebarEvidence) {
+      sidebarEvidence.inert = collapsed;
+      sidebarEvidence.setAttribute("aria-hidden", String(collapsed));
+    }
+    if (collapsed && showEvidenceBtn) {
+      showEvidenceBtn.focus();
+    } else if (!collapsed && toggleEvidenceBtn) {
+      toggleEvidenceBtn.focus();
+    }
+  }
+
   if (toggleEvidenceBtn && mainLayout) {
     toggleEvidenceBtn.addEventListener("click", () => {
-      mainLayout.classList.toggle("evidence-collapsed");
+      setEvidenceCollapsed(!mainLayout.classList.contains("evidence-collapsed"));
+    });
+  }
+
+  if (showEvidenceBtn && mainLayout) {
+    showEvidenceBtn.addEventListener("click", () => {
+      setEvidenceCollapsed(false);
     });
   }
 
@@ -222,7 +247,14 @@ document.addEventListener("DOMContentLoaded", () => {
   function updateRetrievalMetrics(metrics) {
     if (!metrics) return;
     if (metricLatency) {
-      metricLatency.textContent = metrics.latency_formatted || (metrics.latency_ms !== undefined ? `${metrics.latency_ms}ms` : "—");
+      const totalMs = metrics.pipeline_total_ms;
+      if (typeof totalMs === "number" && Number.isFinite(totalMs) && totalMs > 0) {
+        metricLatency.textContent = totalMs >= 1000 ? `${(totalMs / 1000).toFixed(2)}s` : `${totalMs.toFixed(1)}ms`;
+        metricLatency.title = `Search: ${metrics.retrieval_ms ?? 0}ms · Rerank: ${metrics.rerank_ms ?? 0}ms · RAES: ${metrics.raes_context_ms ?? 0}ms`;
+      } else {
+        metricLatency.textContent = metrics.latency_formatted || (metrics.latency_ms !== undefined ? `${metrics.latency_ms}ms` : "—");
+        metricLatency.title = "";
+      }
     }
     if (metricStrategy) {
       metricStrategy.textContent = metrics.strategy || "—";
@@ -233,7 +265,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function resetRetrievalMetrics() {
-    if (metricLatency) metricLatency.textContent = "—";
+    if (metricLatency) {
+      metricLatency.textContent = "—";
+      metricLatency.title = "";
+    }
     if (metricStrategy) metricStrategy.textContent = "—";
     if (metricChunks) metricChunks.textContent = "—";
   }
@@ -317,8 +352,8 @@ document.addEventListener("DOMContentLoaded", () => {
       tone: "gray",
       title: "No Indexed Documents Matched",
       summary: "The retrieval vault returned zero passages for this query.",
-      rows: [["Storage", "DuckDB / BM25s / TurboVec"]],
-      hint: "Upload .md, .txt, or .pdf documents in the Library tab first.",
+      rows: [["Storage", "DuckDB / Tantivy / USearch INT8"]],
+      hint: "Upload .md, .txt, .pdf, .docx, .csv, .json, .html, or code files in the Library tab first.",
     });
   }
 
@@ -372,6 +407,31 @@ document.addEventListener("DOMContentLoaded", () => {
       title: "Self-RAG Parametric Answer",
       summary: reasoning || "Classified as general knowledge; corpus retrieval bypassed.",
       rows: [["Retrieval", "0 chunks (Compute Saved)"]],
+    });
+  }
+
+  function setEvidenceConversationalState(isInstant) {
+    renderEvidenceNoticeCard({
+      badgeText: isInstant ? "Instant" : "Conversational",
+      badgeClass: "badge-blue",
+      tone: "blue",
+      title: isInstant ? "Instant Predefined Reply" : "Conversational Turn",
+      summary: isInstant
+        ? "Matched a built-in conversational or identity query; retrieval and LLM calls were skipped."
+        : "Greeting or conversational message; corpus retrieval was skipped.",
+      rows: [["Compute", isInstant ? "0ms retrieval · 0 API tokens" : "0 chunks (Skipped)"]],
+    });
+  }
+
+  function setEvidenceSystemOverviewState() {
+    renderEvidenceNoticeCard({
+      badgeText: "System Overview",
+      badgeClass: "badge-blue",
+      tone: "blue",
+      title: "Built-in System Overview",
+      summary: "No matching documents were found in the Library, so RAGnarok returned its built-in RAES overview.",
+      rows: [["Corpus Match", "0 chunks (Fallback active)"]],
+      hint: "Upload RAES documentation in Library for document-grounded answers with citations.",
     });
   }
 
@@ -434,7 +494,7 @@ document.addEventListener("DOMContentLoaded", () => {
     return ledger;
   }
 
-  function renderEvidencePanel(supportingSources, raesTelemetry = null) {
+  function renderEvidencePanel(supportingSources, raesTelemetry = null, provenanceReceipt = null) {
     if (!evidenceList) return;
     if (!supportingSources || supportingSources.length === 0) {
       setEvidenceNotFoundState();
@@ -446,12 +506,34 @@ document.addEventListener("DOMContentLoaded", () => {
     if (ledgerCard) {
       evidenceList.appendChild(ledgerCard);
     }
+    if (provenanceReceipt && provenanceReceipt.receipt_prefix) {
+      const receiptBar = document.createElement("div");
+      receiptBar.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.5rem;";
+      receiptBar.innerHTML = `
+        <span class="badge badge-blue" title="SHA-256: ${escapeHtml(provenanceReceipt.receipt_sha256 || "")}">Receipt: ${escapeHtml(provenanceReceipt.receipt_prefix)}</span>
+        <button type="button" class="pill-btn copy-receipt-btn">Copy Audit Receipt</button>
+      `;
+      const copyBtn = receiptBar.querySelector(".copy-receipt-btn");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(JSON.stringify(provenanceReceipt, null, 2));
+            copyBtn.textContent = "✓ Copied Receipt";
+            setTimeout(() => (copyBtn.textContent = "Copy Audit Receipt"), 2000);
+          } catch (_) {
+            copyBtn.textContent = "Copy failed";
+          }
+        });
+      }
+      evidenceList.appendChild(receiptBar);
+    }
     supportingSources.forEach((item, idx) => {
       const card = document.createElement("div");
       card.className = "evidence-item";
       card.id = `evidence-card-${item.source_index || idx + 1}`;
       const sourceNum = String(item.source_index || idx + 1).padStart(2, "0");
 
+      const cleanSection = String(item.section || "General Content").replace(/[*_`]+/g, "").trim();
       const rankTag = item.best_child_rank ? `<span class="badge badge-gray">Rank #${item.best_child_rank}</span>` : "";
       card.innerHTML = `
         <div class="evidence-item-header">
@@ -459,7 +541,7 @@ document.addEventListener("DOMContentLoaded", () => {
           ${rankTag}
         </div>
         <div class="evidence-filename" title="${escapeHtml(item.filename)}">${escapeHtml(item.filename)}</div>
-        <div class="evidence-section-text" title="${escapeHtml(item.section || '')}">${escapeHtml(item.section || 'General Content')}</div>
+        <div class="evidence-section-text" title="${escapeHtml(cleanSection)}">${escapeHtml(cleanSection || "General Content")}</div>
       `;
 
       card.addEventListener("click", () => {
@@ -528,6 +610,69 @@ document.addEventListener("DOMContentLoaded", () => {
     sendBtn.style.display = "none";
     if (stopBtn) stopBtn.style.display = "flex";
     activeAbortController = new AbortController();
+
+    let terminalErrorOccurred = false;
+    let requestLifecycleState = "Retrieving";
+
+    function finalizeRetrievalMetricsOnTerminal(statusLabel) {
+      if (metricLatency && metricLatency.textContent === "Measuring...") {
+        metricLatency.textContent = statusLabel;
+      }
+      if (metricChunks && metricChunks.textContent === "Searching...") {
+        metricChunks.textContent = "—";
+      }
+    }
+
+    function renderErrorResponseCard({ code, message, stage, retryable, recoveryHint, statusLabel }) {
+      const safeCode = escapeHtml(code || "GENERATION_FAILED");
+      const safeMsg = escapeHtml(message || "Unable to generate a response. Please try again.");
+      const safeStage = escapeHtml(stage || "generation");
+      const safeHint = escapeHtml(recoveryHint || "Verify provider configuration or try again.");
+      const safeStatus = escapeHtml(statusLabel || "Failed");
+      const partialNotice = rawAccumulatedText
+        ? `<div class="error-partial-note">Partial output was received before the error and may be incomplete.</div>`
+        : "";
+      const retryBtnHtml = retryable !== false
+        ? `<button type="button" class="btn-secondary btn-sm error-retry-btn">↻ Retry</button>`
+        : "";
+
+      const cardHtml = `
+        <div class="error-response-card" role="alert">
+          <div class="error-card-header">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span>${safeMsg}</span>
+          </div>
+          ${partialNotice}
+          <div class="error-card-code"><code>${safeCode}</code></div>
+          <div class="error-card-actions">
+            ${retryBtnHtml}
+            <details class="error-details-disclosure">
+              <summary class="btn-secondary btn-sm">View details</summary>
+              <div class="error-details-body">
+                <div><strong>Affected stage:</strong> <code>${safeStage}</code></div>
+                <div><strong>Guidance:</strong> ${safeHint}</div>
+              </div>
+            </details>
+          </div>
+          <div class="error-card-footer">
+            <span>Request status</span>
+            <span class="text-red font-semibold">${safeStatus}</span>
+          </div>
+        </div>
+      `;
+      if (rawAccumulatedText) {
+        assistantText.insertAdjacentHTML("beforeend", cardHtml);
+      } else {
+        assistantText.innerHTML = cardHtml;
+      }
+      const retryBtn = assistantText.querySelector(".error-retry-btn");
+      if (retryBtn && queryInput && chatForm) {
+        retryBtn.addEventListener("click", () => {
+          queryInput.value = query;
+          chatForm.dispatchEvent(new Event("submit"));
+        });
+      }
+    }
 
     // Retrieval metrics standby / measuring state
     if (metricLatency) metricLatency.textContent = "Measuring...";
@@ -668,7 +813,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
               try {
                 const eventData = JSON.parse(rawData);
-                if (eventData.type === "self_rag") {
+                if (eventData.type === "status") {
+                  const shimmerText = shimmerDiv.querySelector(".shimmer-text");
+                  if (shimmerText && eventData.status) {
+                    shimmerText.textContent = eventData.status;
+                  }
+                } else if (eventData.type === "self_rag") {
                   if (eventData.decision === "DIRECT_GENERATE") {
                     isSelfRagDirect = true;
                     selfRagReasoning = eventData.reasoning || "";
@@ -772,6 +922,10 @@ document.addEventListener("DOMContentLoaded", () => {
                       </div>
                     `;
                     assistantText.innerHTML = knowledgeBadgeHtml + renderMarkdown(rawAccumulatedText, receivedCitations, true);
+                  } else if (kType === "CONVERSATIONAL" || kType === "SYSTEM_OVERVIEW") {
+                    assistantText.innerHTML = renderMarkdown(rawAccumulatedText, [], false);
+                  } else if (kType === "RETRIEVED_UNCITED") {
+                    assistantText.innerHTML = renderMarkdown(rawAccumulatedText, receivedCitations, true);
                   } else if (kType === "EMPTY_CORPUS") {
                     assistantText.innerHTML = `<p>No indexed documents matched your query, or the Library is currently empty. Upload documents in the <strong>Library</strong> tab first.</p>`;
                   } else {
@@ -795,6 +949,12 @@ document.addEventListener("DOMContentLoaded", () => {
                       <span>Grounded · ${supportingEvidence.length} ${supportingEvidence.length === 1 ? 'source' : 'sources'}${snapshotPrefix}${redactedSuffix}</span>
                     `;
                     assistantBlock.appendChild(tag);
+                    if (Array.isArray(eventData.unverified_numbers) && eventData.unverified_numbers.length > 0) {
+                      const numWarn = document.createElement("div");
+                      numWarn.className = "grounding-tag text-amber";
+                      numWarn.innerHTML = `<span>⚠️ Verify numeric claim: ${escapeHtml(eventData.unverified_numbers.join(", "))}</span>`;
+                      assistantBlock.appendChild(numWarn);
+                    }
                   } else if (kType === "PARAMETRIC") {
                     const tag = document.createElement("div");
                     tag.className = "grounding-tag text-purple";
@@ -802,6 +962,28 @@ document.addEventListener("DOMContentLoaded", () => {
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                       <span>Self-RAG: Parametric synthesis</span>
                     `;
+                    assistantBlock.appendChild(tag);
+                  } else if (kType === "CONVERSATIONAL") {
+                    const isInstant = eventData.model_used === "instant-predefined";
+                    const tag = document.createElement("div");
+                    tag.className = "grounding-tag text-muted";
+                    tag.innerHTML = `
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                      <span>${isInstant ? "Instant · No LLM call" : "Conversational · Retrieval skipped"}</span>
+                    `;
+                    assistantBlock.appendChild(tag);
+                  } else if (kType === "SYSTEM_OVERVIEW") {
+                    const tag = document.createElement("div");
+                    tag.className = "grounding-tag text-muted";
+                    tag.innerHTML = `
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                      <span>System Overview · Built-in</span>
+                    `;
+                    assistantBlock.appendChild(tag);
+                  } else if (kType === "RETRIEVED_UNCITED") {
+                    const tag = document.createElement("div");
+                    tag.className = "grounding-tag text-amber";
+                    tag.innerHTML = `<span>Retrieved Context · No Inline Citations</span>`;
                     assistantBlock.appendChild(tag);
                   } else {
                     const tag = document.createElement("div");
@@ -813,7 +995,15 @@ document.addEventListener("DOMContentLoaded", () => {
                   // Strict conditional evidence update
                   if (supportingEvidence.length > 0) {
                     currentEvidenceState = supportingEvidence;
-                    renderEvidencePanel(currentEvidenceState, eventData.raes_telemetry || null);
+                    renderEvidencePanel(
+                      currentEvidenceState,
+                      eventData.raes_telemetry || null,
+                      eventData.provenance_receipt || null
+                    );
+                  } else if (kType === "CONVERSATIONAL") {
+                    setEvidenceConversationalState(eventData.model_used === "instant-predefined");
+                  } else if (kType === "SYSTEM_OVERVIEW") {
+                    setEvidenceSystemOverviewState();
                   } else if (isSelfRagDirect) {
                     setEvidenceSelfRagDirectState(selfRagReasoning);
                   } else if (kType === "PII_REDACTED") {
@@ -827,17 +1017,31 @@ document.addEventListener("DOMContentLoaded", () => {
                   attachInteractiveCitationListeners(assistantText);
                   attachCodeCopyListeners(assistantText);
                 } else if (eventData.type === "error") {
+                  terminalErrorOccurred = true;
+                  const errCode = eventData.code || eventData.error_code || "GENERATION_FAILED";
+                  const statusLabel = errCode === "REQUEST_TIMEOUT" ? "Timed out" : "Failed";
+                  requestLifecycleState = statusLabel;
                   if (shimmerDiv && shimmerDiv.parentNode) {
                     shimmerDiv.remove();
                     assistantText.style.display = "block";
                   }
                   cursor.remove();
-                  assistantText.innerHTML += `<div class="text-red">${escapeHtml(eventData.message)}</div>`;
-                  setEvidenceErrorState(
-                    eventData.error_code ? `Error (${eventData.error_code})` : "Stream Error",
-                    eventData.message || "Generation stream terminated unexpectedly.",
-                    "Verify provider API key, network access, or run 'rag doctor'."
-                  );
+                  finalizeRetrievalMetricsOnTerminal(statusLabel);
+                  renderErrorResponseCard({
+                    code: errCode,
+                    message: eventData.message || "Unable to generate a response. Please try again.",
+                    stage: eventData.stage || "generation",
+                    retryable: eventData.retryable !== false,
+                    recoveryHint: eventData.recovery_hint || "Verify provider API key, network access, or run 'rag doctor'.",
+                    statusLabel,
+                  });
+                  renderEvidenceNoticeCard({
+                    badgeText: statusLabel,
+                    badgeClass: "badge-amber",
+                    tone: "amber",
+                    title: "Diagnostic Context",
+                    summary: `Stage: ${eventData.stage || "generation"} · Code: ${errCode}. ${eventData.recovery_hint || ""}`,
+                  });
                 }
               } catch (parseErr) {
                 // Ignore non-JSON chunks
@@ -847,32 +1051,52 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
 
-      if (rawAccumulatedText) {
+      if (rawAccumulatedText && !terminalErrorOccurred) {
         conversationHistory.push({ role: "user", content: query });
         conversationHistory.push({ role: "assistant", content: rawAccumulatedText });
+        saveChatState();
       }
 
     } catch (err) {
+      terminalErrorOccurred = true;
       if (shimmerDiv && shimmerDiv.parentNode) shimmerDiv.remove();
       assistantText.style.display = "block";
       cursor.remove();
       if (err.name === "AbortError") {
-        assistantText.innerHTML += ` <span class="badge badge-gray">[Synthesis stopped by user]</span>`;
+        finalizeRetrievalMetricsOnTerminal("Cancelled");
+        renderErrorResponseCard({
+          code: "STREAM_CANCELLED",
+          message: "Response generation was cancelled.",
+          stage: "streaming",
+          retryable: true,
+          recoveryHint: "Retry the query if you still need a response.",
+          statusLabel: "Cancelled",
+        });
         renderEvidenceNoticeCard({
-          badgeText: "Stopped",
+          badgeText: "Cancelled",
           badgeClass: "badge-gray",
           tone: "gray",
-          title: "Synthesis Stopped",
+          title: "Diagnostic Context",
           summary: "Streaming generation was cancelled by user.",
         });
       } else {
         console.error("Chat error:", err);
-        assistantText.innerHTML = `<span class="text-red">Error during retrieval or synthesis: ${escapeHtml(err.message)}</span>`;
-        setEvidenceErrorState(
-          "Connection / Server Error",
-          err.message || "Failed to reach RAGnarok stream endpoint.",
-          "Ensure the server is running and check provider configuration."
-        );
+        finalizeRetrievalMetricsOnTerminal("Failed");
+        renderErrorResponseCard({
+          code: "PROVIDER_CONNECTION_FAILED",
+          message: "Unable to connect to the generation service.",
+          stage: "transport",
+          retryable: true,
+          recoveryHint: "Ensure the RAGnarok API server is running and check provider configuration.",
+          statusLabel: "Failed",
+        });
+        renderEvidenceNoticeCard({
+          badgeText: "Failed",
+          badgeClass: "badge-amber",
+          tone: "amber",
+          title: "Diagnostic Context",
+          summary: "Transport connection to /api/chat/stream failed.",
+        });
       }
     } finally {
       queryInput.disabled = false;
@@ -1142,8 +1366,8 @@ document.addEventListener("DOMContentLoaded", () => {
               <span>How does DuckDB parent expansion work?</span>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
             </button>
-            <button type="button" class="starter-chip" data-prompt="Explain hybrid search with BM25s and TurboVec.">
-              <span>Explain hybrid search with BM25s and TurboVec</span>
+            <button type="button" class="starter-chip" data-prompt="Explain hybrid search with Tantivy and USearch INT8.">
+              <span>Explain hybrid search with Tantivy and USearch INT8</span>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
             </button>
             <button type="button" class="starter-chip" data-prompt="How are prompt injections intercepted?">
@@ -1156,6 +1380,9 @@ document.addEventListener("DOMContentLoaded", () => {
       attachStarterChipListeners();
       conversationHistory = [];
       lastQueryString = "";
+      try {
+        localStorage.removeItem("ragnarok_chat_state_v1");
+      } catch (_) {}
       setEvidenceEmptyState();
     });
   }
@@ -1180,7 +1407,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderVaultTable(docs) {
     if (!vaultTbody) return;
     if (docs.length === 0) {
-      vaultTbody.innerHTML = `<tr><td colspan="5" class="loading-td">No documents found in DuckDB. Ingest files via the Library tab.</td></tr>`;
+      vaultTbody.innerHTML = `<tr><td colspan="5" class="loading-td">No documents indexed yet. Click 'Upload Document(s)' above to ingest .md, .txt, or .pdf files.</td></tr>`;
       if (vaultStatsIndicator) vaultStatsIndicator.textContent = "0 documents";
       return;
     }
@@ -1250,10 +1477,40 @@ document.addEventListener("DOMContentLoaded", () => {
       tr.innerHTML = `
         <td class="filename-cell" title="${escapeHtml(d.filename)}"><strong>${escapeHtml(d.filename)}</strong></td>
         <td><span class="type-tag ${formatClass}">${escapeHtml(d.file_type || "md")}</span></td>
-        <td>${sizeKb}</td>
-        <td><span class="chunk-pill">${chunksCount} chunks</span></td>
+        <td class="ts-cell">${sizeKb}</td>
+        <td><span class="chunk-pill">${chunksCount} ${Number(chunksCount) === 1 ? "chunk" : "chunks"}</span></td>
         <td>${statusBadgeHtml}</td>
+        <td>
+          <button type="button" class="icon-delete-btn" title="Delete ${escapeHtml(d.filename)}" aria-label="Delete ${escapeHtml(d.filename)}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          </button>
+        </td>
       `;
+      const delBtn = tr.querySelector(".icon-delete-btn");
+      if (delBtn) {
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Delete "${d.filename}" and its indexed chunks from Library?`)) return;
+          delBtn.disabled = true;
+          try {
+            const res = await fetch(`/api/documents/${encodeURIComponent(d.document_id)}`, {
+              method: "DELETE",
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || "Delete failed");
+            if (libraryUploadStatus) {
+              libraryUploadStatus.style.display = "block";
+              libraryUploadStatus.textContent = `Deleted '${d.filename}' (${data.indexed_chunks ?? 0} chunks remaining).`;
+              setTimeout(() => {
+                if (libraryUploadStatus) libraryUploadStatus.style.display = "none";
+              }, 5000);
+            }
+            loadVaultDocuments();
+          } catch (err) {
+            alert(`Delete failed: ${err.message}`);
+            delBtn.disabled = false;
+          }
+        });
+      }
       vaultTbody.appendChild(tr);
     });
   }
@@ -1370,6 +1627,36 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  if (clearLibraryBtn) {
+    clearLibraryBtn.addEventListener("click", async () => {
+      if (!confirm("Clear all indexed documents, search indexes, and quarantine files?")) {
+        return;
+      }
+      clearLibraryBtn.disabled = true;
+      const origText = clearLibraryBtn.textContent;
+      clearLibraryBtn.textContent = "Clearing...";
+      try {
+        const res = await fetch("/api/library", { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Clear library failed");
+        if (libraryUploadStatus) {
+          libraryUploadStatus.style.display = "block";
+          libraryUploadStatus.textContent = `Library cleared (${data.deleted_documents ?? 0} documents, ${data.deleted_chunks ?? 0} chunks removed).`;
+          setTimeout(() => {
+            if (libraryUploadStatus) libraryUploadStatus.style.display = "none";
+          }, 5000);
+        }
+        loadVaultDocuments();
+        loadQuarantineVault();
+      } catch (err) {
+        alert(`Clear Library failed: ${err.message}`);
+      } finally {
+        clearLibraryBtn.disabled = false;
+        clearLibraryBtn.textContent = origText;
+      }
+    });
+  }
+
   // -------------------------------------------------------------------------
   // 10. File Upload & Ingestion Synchronization (Chat + Vault/Library)
   // -------------------------------------------------------------------------
@@ -1443,14 +1730,14 @@ document.addEventListener("DOMContentLoaded", () => {
       chatUploadStatus.className = "chat-upload-status uploading";
       chatUploadStatus.innerHTML = `
         <svg class="spin-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-        <span>Staging, screening, and dual-indexing '<strong>${escapeHtml(file.name)}</strong>' into DuckDB, BM25 & TurboVec...</span>
+        <span>Staging, screening, and dual-indexing '<strong>${escapeHtml(file.name)}</strong>' into DuckDB, Tantivy & USearch INT8...</span>
       `;
     }
 
     if (uploadStatusMessage) {
       uploadStatusMessage.style.display = "block";
       uploadStatusMessage.className = "status-box";
-      uploadStatusMessage.textContent = `Staging, screening, and dual-indexing '${file.name}' into DuckDB, BM25 & TurboVec...`;
+      uploadStatusMessage.textContent = `Staging, screening, and dual-indexing '${file.name}' into DuckDB, Tantivy & USearch INT8...`;
     }
 
     const formData = new FormData();
@@ -1565,14 +1852,17 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
 
-        const tags = Array.isArray(inc.threat_tags)
-          ? inc.threat_tags.join(", ")
-          : (Array.isArray(inc.injections_detected) ? inc.injections_detected.join(", ") : "THREAT_DETECTED");
+        const tagList = Array.isArray(inc.threat_tags)
+          ? inc.threat_tags
+          : (Array.isArray(inc.injections_detected) ? inc.injections_detected : ["THREAT_DETECTED"]);
+        const threatChipsHtml = tagList
+          .map((t) => `<span class="badge badge-red threat-chip">${escapeHtml(String(t))}</span>`)
+          .join("");
 
         tr.innerHTML = `
-          <td><span class="text-primary font-semibold">${escapeHtml(ts)}</span></td>
+          <td class="ts-cell"><span class="text-primary font-semibold">${escapeHtml(ts)}</span></td>
           <td><strong>${escapeHtml(inc.source_filename || inc.source_name || inc.filename || "unknown")}</strong></td>
-          <td><span class="badge badge-red">${escapeHtml(tags)}</span></td>
+          <td><div class="threat-chip-group">${threatChipsHtml}</div></td>
           <td><span class="badge badge-red">QUARANTINED</span></td>
           <td><button class="pill-btn view-audit-btn" type="button">Inspect Audit</button></td>
         `;
@@ -1863,35 +2153,79 @@ document.addEventListener("DOMContentLoaded", () => {
     chartInstances = {};
 
     const ctx = document.getElementById('latencyStageChart');
-    if (!ctx) return;
-
+    const emptyNote = document.getElementById('latencyEmptyNote');
     const lat = data.operational?.latencies_ms || {};
-    const stages = [
-      { key: 'total', label: 'Total' },
-      { key: 'retrieval', label: 'Retrieval' },
-      { key: 'rerank', label: 'Rerank' },
-      { key: 'context_and_raes', label: 'Context + RAES' },
-      { key: 'generation', label: 'Generation' },
-    ];
+    const totalSamples = lat.total?.count ?? 0;
 
-    const p50s = stages.map((s) => lat[s.key]?.p50_ms ?? 0);
-    const p95s = stages.map((s) => lat[s.key]?.p95_ms ?? 0);
+    if (ctx) {
+      if (emptyNote) emptyNote.style.display = totalSamples < 2 ? 'block' : 'none';
+      const stages = [
+        { key: 'total', label: 'End-to-End' },
+        { key: 'retrieval', label: 'Retrieval' },
+        { key: 'rerank', label: 'Rerank' },
+        { key: 'context_and_raes', label: 'Context / RAES' },
+        { key: 'generation', label: 'Generation' },
+      ];
+      const p50s = stages.map((s) => lat[s.key]?.p50_ms ?? 0);
+      const p95s = stages.map((s) => lat[s.key]?.p95_ms ?? 0);
 
-    chartInstances.latencyStage = new Chart(ctx, {
-      type: 'bar',
-      data: {
-        labels: stages.map((s) => s.label),
-        datasets: [
-          { label: 'p50 (ms)', data: p50s, backgroundColor: '#2563eb' },
-          { label: 'p95 (ms)', data: p95s, backgroundColor: '#7c3aed' },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: { y: { beginAtZero: true } },
-      },
-    });
+      chartInstances.latencyStage = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: stages.map((s) => s.label),
+          datasets: [
+            { label: 'p50 (ms)', data: p50s, backgroundColor: '#2563eb', borderRadius: 4 },
+            { label: 'p95 (ms)', data: p95s, backgroundColor: '#7c3aed', borderRadius: 4 },
+          ],
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } },
+          scales: { x: { beginAtZero: true } },
+        },
+      });
+    }
+
+    const mixCtx = document.getElementById('requestMixChart');
+    if (mixCtx) {
+      const op = data.operational || {};
+      const reqs = op.requests || {};
+      const term = reqs.terminal_outcomes || {};
+      const instantCount = op.retrieval?.strategy_counts?.instant ?? 0;
+      const completedRag = Math.max(0, (term.completed ?? reqs.completed ?? 0) - instantCount);
+      const blockedCount = term.input_guard_rejected ?? 0;
+      const failedCount = (term.provider_failed ?? 0) + (term.internal_failed ?? 0) + (term.raes_rejected ?? 0) + (term.gateway_rejected ?? 0);
+      const withheldCount = reqs.withheld ?? 0;
+      const hasAny = completedRag + instantCount + blockedCount + failedCount + withheldCount > 0;
+
+      chartInstances.requestMix = new Chart(mixCtx, {
+        type: 'doughnut',
+        data: hasAny
+          ? {
+              labels: ['Completed RAG', 'Instant', 'Blocked', 'Failed', 'Withheld'],
+              datasets: [{
+                data: [completedRag, instantCount, blockedCount, failedCount, withheldCount],
+                backgroundColor: ['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6'],
+                borderWidth: 0,
+              }],
+            }
+          : {
+              labels: ['No requests yet'],
+              datasets: [{ data: [1], backgroundColor: ['#e2e8f0'], borderWidth: 0 }],
+            },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '66%',
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } },
+            tooltip: { enabled: hasAny },
+          },
+        },
+      });
+    }
   }
 
   function updateOperationalTelemetryUI(data) {
@@ -1909,82 +2243,139 @@ document.addEventListener("DOMContentLoaded", () => {
     const readyEl = document.getElementById("kpiRaesReadiness");
     const readySubEl = document.getElementById("kpiRaesSub");
     if (readyEl) {
-      readyEl.textContent = sys.raes_opt_ready ? "READY" : "NOT READY";
-      readyEl.className = `kpi-value ${sys.raes_opt_ready ? "text-emerald" : "text-red"}`;
+      if (!sg.raes_enabled) {
+        readyEl.textContent = "FAST MODE";
+        readyEl.className = "kpi-value text-blue";
+      } else {
+        readyEl.textContent = sys.raes_opt_ready ? "RAES READY" : "NOT READY";
+        readyEl.className = `kpi-value ${sys.raes_opt_ready ? "text-emerald" : "text-red"}`;
+      }
     }
     if (readySubEl) {
-      const shaShort = sys.config_sha256 ? sys.config_sha256.slice(0, 12) : "N/A";
-      readySubEl.innerHTML = `Config SHA: <strong>${escapeHtml(shaShort)}</strong> &middot; Mode: <strong>${escapeHtml(sg.security_mode || "N/A")}</strong>`;
+      readySubEl.innerHTML = sg.raes_enabled
+        ? `Mode: <strong>${escapeHtml(sg.security_mode || "strict")}</strong> &middot; Deep NLI On`
+        : `<strong>4-Way Guards Active</strong> &middot; Fast replies`;
     }
 
     const docsEl = document.getElementById("kpiCorpusDocs");
     const corpusSubEl = document.getElementById("kpiCorpusSub");
     if (docsEl) docsEl.textContent = corpus.document_count !== null && corpus.document_count !== undefined ? `${corpus.document_count} docs` : "N/A";
     if (corpusSubEl) {
-      corpusSubEl.innerHTML = `Chunks: <strong>${fmtNumOrNA(corpus.child_chunk_count)}</strong> &middot; Quarantine: <strong>${fmtNumOrNA(corpus.quarantine_count)}</strong>`;
+      corpusSubEl.innerHTML = `Passages: <strong>${fmtNumOrNA(corpus.child_chunk_count)}</strong> &middot; Blocked: <strong>${fmtNumOrNA(corpus.quarantine_count)}</strong>`;
     }
 
     const reqTotalEl = document.getElementById("kpiRequestsTotal");
     const reqSubEl = document.getElementById("kpiRequestsSub");
+    const mixBarEl = document.getElementById("kpiRequestMixBar");
+    const term = reqs.terminal_outcomes || {};
+    const instantCount = op.retrieval?.strategy_counts?.instant ?? 0;
+    const blockedCount = term.input_guard_rejected ?? 0;
+    const errorCount = (term.provider_failed ?? 0) + (term.internal_failed ?? 0) + (term.raes_rejected ?? 0) + (term.gateway_rejected ?? 0);
+    const answeredTotal = reqs.completed ?? 0;
+    const completedRag = Math.max(0, answeredTotal - instantCount);
     if (reqTotalEl) reqTotalEl.textContent = String(reqs.total ?? 0);
     if (reqSubEl) {
-      reqSubEl.innerHTML = `Completed: <strong>${reqs.completed ?? 0}</strong> &middot; Failed: <strong>${reqs.failed ?? 0}</strong> &middot; Withheld: <strong>${reqs.withheld ?? 0}</strong>`;
+      reqSubEl.innerHTML = `Answered: <strong>${answeredTotal}</strong> &middot; Blocked: <strong>${blockedCount}</strong> &middot; Errors: <strong>${errorCount}</strong>`;
+    }
+    if (mixBarEl) {
+      const denom = Math.max(1, completedRag + instantCount + blockedCount + errorCount);
+      mixBarEl.innerHTML = `
+        <span style="width:${(completedRag / denom) * 100}%;background:#10b981" title="Answered RAG: ${completedRag}"></span>
+        <span style="width:${(instantCount / denom) * 100}%;background:#3b82f6" title="Instant: ${instantCount}"></span>
+        <span style="width:${(blockedCount / denom) * 100}%;background:#f59e0b" title="Blocked: ${blockedCount}"></span>
+        <span style="width:${(errorCount / denom) * 100}%;background:#ef4444" title="Errors: ${errorCount}"></span>
+      `;
     }
 
     const latP50El = document.getElementById("kpiLatencyP50");
     const latSubEl = document.getElementById("kpiLatencySub");
     const totalLat = lat.total || {};
-    if (latP50El) latP50El.textContent = totalLat.count > 0 ? `${totalLat.p50_ms} ms` : "N/A";
+    const totalCount = totalLat.count ?? 0;
+    const fmtDur = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`);
+    if (latP50El) {
+      const mainVal = totalCount >= 2 ? totalLat.p50_ms : (totalCount === 1 ? totalLat.mean_ms : null);
+      latP50El.textContent = mainVal !== null ? fmtDur(mainVal) : "—";
+      latP50El.classList.toggle("kpi-muted", totalCount === 0);
+    }
     if (latSubEl) {
-      latSubEl.innerHTML = `p95: <strong>${totalLat.count > 0 ? totalLat.p95_ms + " ms" : "N/A"}</strong> &middot; Observed: <strong>${totalLat.count ?? 0}</strong>`;
+      if (totalCount === 0) {
+        latSubEl.textContent = "No answered RAG queries yet";
+      } else if (totalCount === 1) {
+        latSubEl.innerHTML = `Latest RAG query &middot; <strong>1 answered</strong>`;
+      } else {
+        latSubEl.innerHTML = `Avg: <strong>${fmtDur(totalLat.mean_ms)}</strong> &middot; <strong>${totalCount} answered</strong>`;
+      }
     }
 
-    // Section 1: System & RAES-OPT Readiness
+    // Section 1: Active Pipeline & Configuration (Plain English)
     const sysTbody = document.getElementById("metricsSystemTbody");
     if (sysTbody) {
+      const shaRow = sys.config_sha256
+        ? `<details class="inline-details"><summary>Developer Details</summary><code>sha=${escapeHtml(sys.config_sha256.slice(0, 12))} · j10=${sg.j10_enabled} · c09=${sg.c09_enabled}</code></details>`
+        : "";
+      const isTantivy = (sys.indexing_backend || "tantivy_usearch") === "tantivy_usearch";
       sysTbody.innerHTML = `
-        <tr><td><strong>Architecture / Config SHA</strong></td><td><code>${escapeHtml(sys.architecture || "RAES-OPT")} (${escapeHtml((sys.config_sha256 || "N/A").slice(0, 16))})</code></td><td>Research Frozen</td><td><span class="badge ${sys.raes_opt_ready ? "badge-green" : "badge-amber"}">${sys.raes_opt_ready ? "READY" : "CHECK"}</span></td></tr>
-        <tr><td><strong>RAES Enforcement &amp; Mode</strong></td><td><code>enabled=${sg.raes_enabled}</code> &middot; <code>mode=${escapeHtml(sg.security_mode || "N/A")}</code> &middot; <code>fallback=${sg.allow_fallback_on_error}</code></td><td>Security Policy</td><td><span class="badge badge-green">ENFORCED</span></td></tr>
-        <tr><td><strong>Neural Activation Gates</strong></td><td><code>j10_enabled=${sg.j10_enabled}</code> &middot; <code>c09_enabled=${sg.c09_enabled}</code></td><td>Research Frozen</td><td><span class="badge badge-amber">GATED</span></td></tr>
-        <tr><td><strong>Context Budget &amp; Model</strong></td><td><code>${fmtNumOrNA(sg.context_max_tokens, " tokens")}</code> &middot; <code>${escapeHtml(sg.generation_model || "N/A")}</code></td><td>Configurable</td><td><span class="badge badge-blue">ACTIVE</span></td></tr>
-        <tr><td><strong>Guardrails &amp; Multi-Hop</strong></td><td><code>injection=${sg.enable_injection_detection}</code> &middot; <code>pii=${sg.enable_pii_filter}</code> &middot; <code>grounding=${sg.enable_grounding_check}</code> &middot; <code>multi_hop=${sg.enable_multi_hop}</code></td><td>Configurable</td><td><span class="badge badge-blue">CONFIGURED</span></td></tr>
+        <tr><td><strong>Search &amp; Mode</strong></td><td>${isTantivy ? "Tantivy + USearch INT8" : "BM25s + TurboVec"} ${shaRow}</td><td><span class="badge ${sg.raes_enabled ? "badge-green" : "badge-blue"}">${sg.raes_enabled ? "RAES ON" : "FAST MODE"}</span></td></tr>
+        <tr><td><strong>Active AI Model</strong></td><td><code>${escapeHtml(sg.generation_model || "N/A")}</code> &middot; ${fmtNumOrNA(sg.context_max_tokens, " tok")}</td><td><span class="badge badge-blue">READY</span></td></tr>
+        <tr><td><strong>Security Shields</strong></td><td>Prompt Guard: <strong>${sg.enable_injection_detection ? "On" : "Off"}</strong> &middot; PII Filter: <strong>${sg.enable_pii_filter ? "On" : "Off"}</strong> &middot; Strict NLI: <strong>${sg.enable_grounding_check ? "On" : "Off"}</strong></td><td><span class="badge badge-green">ACTIVE</span></td></tr>
+        <tr><td><strong>Query Features</strong></td><td>Multi-Hop: <strong>${sg.enable_multi_hop ? "On" : "Off"}</strong></td><td><span class="badge badge-gray">CONFIG</span></td></tr>
       `;
     }
 
-    // Section 2: Corpus & Index Health
+    // 4-Way Guardrail Strip (Tab 2)
+    const guardInputEl = document.getElementById("guardInputVal");
+    const guardDocEl = document.getElementById("guardDocVal");
+    const guardCtxEl = document.getElementById("guardContextVal");
+    const guardOutEl = document.getElementById("guardOutputVal");
+    if (guardInputEl) guardInputEl.textContent = `${blockedCount} blocked`;
+    if (guardDocEl) guardDocEl.textContent = `${corpus.quarantine_count ?? 0} blocked`;
+    if (guardCtxEl) guardCtxEl.textContent = sg.enable_injection_detection ? "Active" : "Off";
+    if (guardOutEl) guardOutEl.textContent = `${guards.pii_redacted_requests ?? 0} redacted`;
+
+    // Section 2: Storage & Search Indexes
     const corpusTbody = document.getElementById("metricsCorpusTbody");
     if (corpusTbody) {
-      const dbBadge = corpus.db_status === "online" ? "READY" : (corpus.db_status || "UNAVAILABLE").toUpperCase();
+      const isTantivy = (sys.indexing_backend || "tantivy_usearch") === "tantivy_usearch";
+      const lexLabel = isTantivy ? "Tantivy" : "BM25s";
+      const denseLabel = isTantivy ? "USearch INT8" : "TurboVec";
+      const dbSize = corpus.db_size_bytes ? `${(corpus.db_size_bytes / 1024).toFixed(1)} KB` : "Embedded";
       corpusTbody.innerHTML = `
-        <tr><td><strong>DuckDB Storage</strong></td><td><strong>${escapeHtml(corpus.db_status || "N/A")}</strong></td><td>${escapeHtml(corpus.db_error || (corpus.db_size_bytes ? (corpus.db_size_bytes / 1024).toFixed(1) + " KB" : "Authoritative store"))}</td></tr>
-        <tr><td><strong>Documents / Parents / Children</strong></td><td><strong>${fmtNumOrNA(corpus.document_count)} / ${fmtNumOrNA(corpus.parent_chunk_count)} / ${fmtNumOrNA(corpus.child_chunk_count)}</strong></td><td>Corpus Ready: <strong>${corpus.corpus_ready ? "YES" : "NO"}</strong> (${dbBadge})</td></tr>
-        <tr><td><strong>Quarantined Inputs</strong></td><td><strong>${fmtNumOrNA(corpus.quarantine_count)}</strong></td><td>Isolated under data/quarantine/</td></tr>
-        <tr><td><strong>Search Indexes</strong></td><td><strong>BM25=${corpus.bm25_index_ready ? "READY" : escapeHtml((corpus.bm25_index_detail || "NOT READY").toUpperCase())} &middot; Dense=${corpus.dense_index_ready ? "READY" : escapeHtml((corpus.dense_index_detail || "NOT READY").toUpperCase())}</strong></td><td>BM25s + TurboVec (384-d)</td></tr>
+        <tr><td><strong>Database (DuckDB)</strong></td><td><span class="badge ${corpus.db_status === "online" ? "badge-green" : "badge-amber"}">${escapeHtml((corpus.db_status || "unknown").toUpperCase())}</span></td><td>${escapeHtml(corpus.db_error || dbSize)}</td></tr>
+        <tr><td><strong>Indexed Knowledge</strong></td><td><strong>${fmtNumOrNA(corpus.document_count)} documents</strong></td><td>${fmtNumOrNA(corpus.child_chunk_count)} searchable passages</td></tr>
+        <tr><td><strong>Blocked Uploads</strong></td><td><strong>${fmtNumOrNA(corpus.quarantine_count)} files</strong></td><td>Isolated safely in Vault</td></tr>
+        <tr><td><strong>Search Indexes</strong></td><td><span class="badge ${corpus.bm25_index_ready ? "badge-green" : "badge-amber"}">${lexLabel}: ${corpus.bm25_index_ready ? "READY" : "NOT READY"}</span> <span class="badge ${corpus.dense_index_ready ? "badge-green" : "badge-amber"}">${denseLabel}: ${corpus.dense_index_ready ? "READY" : "NOT READY"}</span></td><td>${lexLabel} + ${denseLabel} (384-d)</td></tr>
       `;
     }
 
-    // Section 3: RAES-OPT Security & Eligibility
+    // Section 3: Deep Evidence Scoring (RAES)
     const raesTbody = document.getElementById("metricsRaesTbody");
     if (raesTbody) {
-      const enfStr = Object.entries(raes.enforcement_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None observed";
-      const degStr = Object.entries(raes.assessor_degraded_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
-      raesTbody.innerHTML = `
-        <tr><td><strong>Enforcement Outcomes</strong></td><td><strong>${escapeHtml(enfStr)}</strong></td><td>Observed in current process</td></tr>
-        <tr><td><strong>Evidence Decisions</strong></td><td><strong>admitted=${dec.admitted ?? 0}, selected=${dec.selected ?? 0}, not_selected=${dec.not_selected ?? 0}, rejected=${dec.rejected ?? 0}, escalated=${dec.escalated ?? 0}</strong></td><td>Cumulative pre-generation screening</td></tr>
-        <tr><td><strong>Assessor Degraded Events</strong></td><td><strong>${escapeHtml(degStr)}</strong></td><td>Non-zero indicates assessor fallback/degradation</td></tr>
-        <tr><td><strong>Evidence Graph &amp; Conflicts</strong></td><td><strong>edges=${raes.graph_edges_total ?? 0}, conflicts_preserved=${raes.conflicts_preserved_total ?? 0}</strong></td><td>Claim-aware graph &amp; symmetric_pair_v2</td></tr>
-      `;
+      if (!sg.raes_enabled) {
+        raesTbody.innerHTML = `
+          <tr><td><strong>Deep Evidence Scoring</strong></td><td><span class="badge badge-blue">Paused in Fast Mode</span></td><td>4-Way Guards remain active for fast &lt;3s replies</td></tr>
+          <tr><td><strong>Evidence Graph</strong></td><td>Not run in Fast Mode</td><td>Enable <code>raes.enabled</code> in config for full scoring</td></tr>
+        `;
+      } else {
+        const enfStr = Object.entries(raes.enforcement_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None yet";
+        raesTbody.innerHTML = `
+          <tr><td><strong>Enforcement Outcomes</strong></td><td><span class="badge badge-blue">${escapeHtml(enfStr)}</span></td><td>Active session counts</td></tr>
+          <tr><td><strong>Passages Screened</strong></td><td><strong>Admitted: ${dec.admitted ?? 0} · Selected: ${dec.selected ?? 0} · Rejected: ${dec.rejected ?? 0}</strong></td><td>Pre-generation screening</td></tr>
+          <tr><td><strong>Conflicts Preserved</strong></td><td><strong>${raes.conflicts_preserved_total ?? 0}</strong> (${raes.graph_edges_total ?? 0} graph edges)</td><td>Multi-source conflict tracking</td></tr>
+        `;
+      }
     }
 
-    // Section 4: Gateway & Output Guard
+    // Section 4: Output & Grounding Checks
     const gwTbody = document.getElementById("metricsGatewayTbody");
     if (gwTbody) {
-      const regStr = Object.entries(raes.registry_verification_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None observed";
+      const regText = !sg.raes_enabled
+        ? "Skipped (Fast Mode)"
+        : (Object.entries(raes.registry_verification_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None yet");
       gwTbody.innerHTML = `
-        <tr><td><strong>Registry Snapshot Verification</strong></td><td><strong>${escapeHtml(regStr)}</strong></td><td>Query-specific EvidenceRegistry &amp; snapshot hash</td></tr>
-        <tr><td><strong>Output Guard Withheld</strong></td><td><strong>${guards.withheld_requests ?? 0}</strong></td><td>Buffered release blocked prior to client delivery</td></tr>
-        <tr><td><strong>PII / Secret Redactions</strong></td><td><strong>${guards.pii_redacted_requests ?? 0}</strong></td><td>Layer 1 regex &amp; secret scrubbing</td></tr>
-        <tr><td><strong>Ungrounded Detections</strong></td><td><strong>${guards.ungrounded_requests ?? 0}</strong></td><td>NLI/grounding verification rejections</td></tr>
+        <tr><td><strong>Evidence Integrity Check</strong></td><td><strong>${escapeHtml(regText)}</strong></td><td>Cryptographic bundle check</td></tr>
+        <tr><td><strong>Responses Held Back</strong></td><td><strong>${guards.withheld_requests ?? 0}</strong></td><td>Blocked before reaching chat</td></tr>
+        <tr><td><strong>Secrets / PII Redacted</strong></td><td><strong>${guards.pii_redacted_requests ?? 0}</strong></td><td>API keys, JWTs &amp; personal info masked</td></tr>
+        <tr><td><strong>Unsupported Claims</strong></td><td><strong>${guards.ungrounded_requests ?? 0}</strong></td><td>Responses flagged as ungrounded</td></tr>
       `;
     }
 
@@ -2007,46 +2398,61 @@ document.addEventListener("DOMContentLoaded", () => {
       `;
     }
 
-    // Section 6: Stage Latency Table
+    // Section 6: Stage Timing Breakdown
     const latTbody = document.getElementById("metricsLatencyTbody");
     if (latTbody) {
       const stageMeta = [
-        ["End-to-End Request", lat.total],
-        ["Retrieval", lat.retrieval],
+        ["End-to-End Answer", lat.total],
+        ["Document Search", lat.retrieval],
         ["Reranking", lat.rerank],
-        ["Context + RAES-OPT", lat.context_and_raes],
-        ["Generation", lat.generation],
+        ["Context Assembly", lat.context_and_raes],
+        ["AI Generation", lat.generation],
       ];
       latTbody.innerHTML = stageMeta.map(([name, b]) => {
         const bucket = b || {};
-        const hasData = (bucket.count ?? 0) > 0;
+        const cnt = bucket.count ?? 0;
+        const hasMean = cnt > 0;
+        const hasPct = cnt >= 2;
         return `<tr>
           <td><strong>${escapeHtml(name)}</strong></td>
-          <td>${bucket.count ?? 0}</td>
-          <td>${hasData ? bucket.mean_ms : "N/A"}</td>
-          <td>${hasData ? bucket.p50_ms : "N/A"}</td>
-          <td>${hasData ? bucket.p95_ms : "N/A"}</td>
-          <td>${hasData ? `${bucket.min_ms} / ${bucket.max_ms}` : "N/A"}</td>
+          <td>${cnt}</td>
+          <td>${hasMean ? bucket.mean_ms : "—"}</td>
+          <td>${hasPct ? bucket.p50_ms : "—"}</td>
+          <td>${hasPct ? bucket.p95_ms : "—"}</td>
+          <td>${hasMean ? `${bucket.min_ms} / ${bucket.max_ms}` : "—"}</td>
         </tr>`;
       }).join("");
     }
 
-    // Section 7: Recent Sanitized Request Trace & Metric Catalog
+    // Section 7: Recent Queries (Last 20)
     const traceTbody = document.getElementById("metricsTraceTbody");
     if (traceTbody) {
       const events = op.recent_events || [];
       if (!events.length) {
-        traceTbody.innerHTML = `<tr><td colspan="7" class="loading-td">No requests recorded in this process yet.</td></tr>`;
+        traceTbody.innerHTML = `<tr><td colspan="4" class="loading-td">No queries recorded in this session yet.</td></tr>`;
       } else {
-        traceTbody.innerHTML = events.map((ev) => `<tr>
-          <td><code>${escapeHtml((ev.timestamp_utc || "").slice(11, 19))}</code></td>
-          <td><code>${escapeHtml(ev.route || "")}</code></td>
-          <td><code>${escapeHtml(ev.strategy || "")}</code></td>
-          <td><span class="badge badge-blue">${escapeHtml(ev.enforcement_status || "UNKNOWN")}</span></td>
-          <td><code>${escapeHtml(ev.registry_verification || "UNAVAILABLE")}</code></td>
-          <td>${ev.selected_count ?? "N/A"} / ${ev.rejected_count ?? "N/A"}</td>
-          <td>${ev.total_latency_ms !== null && ev.total_latency_ms !== undefined ? ev.total_latency_ms + " ms" : "N/A"}</td>
-        </tr>`).join("");
+        traceTbody.innerHTML = events.map((ev) => {
+          const outcome = (ev.terminal_outcome || "unknown").toUpperCase();
+          const isInstant = ev.strategy === "instant";
+          const friendlyOutcome = isInstant
+            ? "Instant Reply"
+            : (outcome === "COMPLETED"
+              ? "Answered"
+              : (outcome === "INPUT_GUARD_REJECTED" ? "Blocked by Input Guard" : "Error"));
+          const outcomeBadge = isInstant
+            ? "badge-blue"
+            : (outcome === "COMPLETED" ? "badge-green" : (outcome.includes("REJECTED") ? "badge-amber" : "badge-red"));
+          const modeLabel = isInstant ? "Instant" : (ev.strategy || "hybrid").toUpperCase();
+          const latText = ev.total_latency_ms !== null && ev.total_latency_ms !== undefined
+            ? (ev.total_latency_ms >= 1000 ? `${(ev.total_latency_ms / 1000).toFixed(2)} s` : `${Math.round(ev.total_latency_ms)} ms`)
+            : "—";
+          return `<tr>
+            <td class="ts-cell"><code>${escapeHtml((ev.timestamp_utc || "").slice(11, 19))}</code></td>
+            <td><span class="badge badge-gray">${escapeHtml(modeLabel)}</span></td>
+            <td><span class="badge ${outcomeBadge}">${escapeHtml(friendlyOutcome)}</span></td>
+            <td class="ts-cell">${latText}</td>
+          </tr>`;
+        }).join("");
       }
     }
 
@@ -2077,7 +2483,90 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const autoRefreshMetricsBtn = document.getElementById("autoRefreshMetricsBtn");
+  let metricsAutoRefreshTimer = null;
+  if (autoRefreshMetricsBtn) {
+    autoRefreshMetricsBtn.addEventListener("click", () => {
+      if (metricsAutoRefreshTimer) {
+        clearInterval(metricsAutoRefreshTimer);
+        metricsAutoRefreshTimer = null;
+        autoRefreshMetricsBtn.textContent = "Auto: Off";
+        autoRefreshMetricsBtn.classList.remove("accent-action");
+      } else {
+        autoRefreshMetricsBtn.textContent = "Auto: On (10s)";
+        autoRefreshMetricsBtn.classList.add("accent-action");
+        metricsAutoRefreshTimer = setInterval(() => loadMetricsDashboard(true), 10000);
+      }
+    });
+  }
+
+  async function pollWarmupStatus() {
+    const pill = document.getElementById("headerStatusPill");
+    if (!pill) return;
+    try {
+      const res = await fetch("/api/warmup");
+      if (!res.ok) return;
+      const w = await res.json();
+      const engineBadge = document.querySelector(".engine-badge");
+      if (engineBadge && typeof w?.raes_enabled === "boolean") {
+        const coreLabel = (w.indexing_backend || "tantivy_usearch") === "tantivy_usearch"
+          ? "DuckDB · Tantivy · USearch INT8"
+          : "DuckDB · BM25s · TurboVec";
+        engineBadge.textContent = w.raes_enabled ? `${coreLabel} · RAES` : coreLabel;
+      }
+      if (w && w.in_progress && !w.completed) {
+        pill.classList.remove("online");
+        pill.classList.add("warming");
+        pill.innerHTML = `<span class="dot"></span>Warming up...`;
+        pill.title = "Loading local retrieval and RAES-OPT models in background";
+        setTimeout(pollWarmupStatus, 2000);
+      } else {
+        pill.classList.remove("warming");
+        pill.classList.add("online");
+        pill.innerHTML = `<span class="dot"></span>Online`;
+        const modelInfo = w?.active_model ? ` (${w.active_model})` : "";
+        const providerNote = w?.provider_configured === false
+          ? "No LLM provider key configured"
+          : `Provider ready${modelInfo}`;
+        const warmupNote = w?.elapsed_ms ? ` · Models warmed in ${(w.elapsed_ms / 1000).toFixed(1)}s` : "";
+        pill.title = `App Online · ${providerNote}${warmupNote}`;
+      }
+    } catch (_) {
+      // Ignore transient network errors during poll
+    }
+  }
+
+  function saveChatState() {
+    if (!chatMessages) return;
+    try {
+      localStorage.setItem(
+        "ragnarok_chat_state_v1",
+        JSON.stringify({
+          history: conversationHistory,
+          html: chatMessages.innerHTML,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function restoreChatState() {
+    if (!chatMessages) return;
+    try {
+      const raw = localStorage.getItem("ragnarok_chat_state_v1");
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.history) && parsed.history.length > 0 && typeof parsed.html === "string") {
+        conversationHistory = parsed.history;
+        chatMessages.innerHTML = parsed.html;
+        attachInteractiveCitationListeners(chatMessages);
+        attachCodeCopyListeners(chatMessages);
+      }
+    } catch (_) {}
+  }
+
   // Initial tab setup: start on Chat, ensuring evidence is shown only in Chat
   // and hidden in Vault/Library with full-width tables.
   switchTab("chat");
+  restoreChatState();
+  pollWarmupStatus();
 });

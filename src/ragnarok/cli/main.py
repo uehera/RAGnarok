@@ -5,7 +5,7 @@ Built with Typer and Rich. Provides concise operational commands with shorthands
   rag query "<text>"  (q)   — Full retrieval and streaming synthesis
   rag chat            (c)   — Interactive multi-turn developer shell
   rag ingest <path>   (in)  — Document ingestion with progress bars
-  rag reindex         (rx)  — Rebuild BM25 and TurboVec indexes from DuckDB
+  rag reindex         (rx)  — Rebuild search indexes (Tantivy + USearch INT8 / legacy) from DuckDB
   rag stats           (st)  — Multi-panel system status dashboard
   rag doctor          (doc) — Environment, database, and hardware diagnostics
   rag test <target>   (t)   — Modular component probes and test suites
@@ -669,25 +669,38 @@ def ingest_command(
                     progress.advance(task)
 
             # Stage 5: Build or incrementally update search indexes
-            bm25_dir = Path("data/indexes/bm25")
-            bm25_has_files = bm25_dir.exists() and any(
-                f.name != ".gitkeep" for f in bm25_dir.iterdir()
-            )
-            dense_dir = Path("data/indexes/dense")
-            dense_has_files = dense_dir.exists() and (dense_dir / "index.tvim").exists()
+            from ragnarok.core.config import resolve_repo_path
 
-            if newly_chunked_docs or not bm25_has_files:
+            use_tantivy_usearch = (
+                config.indexing.backend == "tantivy_usearch" and not config.raes.enabled
+            )
+            if use_tantivy_usearch:
+                lexical_dir = resolve_repo_path(config.indexing.tantivy_dir)
+                lexical_ready = (lexical_dir / "meta.json").exists()
+                dense_file = resolve_repo_path(config.indexing.usearch_path)
+                dense_ready = dense_file.exists()
+                idx_label = "Tantivy & USearch INT8"
+            else:
+                lexical_dir = resolve_repo_path("data/indexes/bm25")
+                lexical_ready = lexical_dir.exists() and any(
+                    f.name != ".gitkeep" for f in lexical_dir.iterdir()
+                )
+                dense_dir = resolve_repo_path("data/indexes/dense")
+                dense_ready = dense_dir.exists() and (dense_dir / "index.tvim").exists()
+                idx_label = "BM25s & TurboVec"
+
+            if newly_chunked_docs or not lexical_ready:
                 try:
                     progress.update(
-                        task, description="Updating BM25 and TurboVec search indexes..."
+                        task, description=f"Updating {idx_label} search indexes..."
                     )
-                    if dense_has_files and newly_chunked_docs:
+                    if dense_ready and newly_chunked_docs:
                         for d in newly_chunked_docs:
                             indexed_count = pipeline.reindex_document(d.document_id)
                     else:
                         indexed_count = pipeline.reindex()
                     console.print(
-                        f"[dim]Indexed {indexed_count} child chunks into BM25s and TurboVec[/dim]"
+                        f"[dim]Indexed {indexed_count} child chunks into {idx_label}[/dim]"
                     )
                 except Exception as e:
                     console.print(f"  [yellow]Indexing warning: {e}[/yellow]")
@@ -729,7 +742,7 @@ def ingest_alias(
 @app.command(name="reindex", rich_help_panel="Pipeline Operations")
 def reindex_command() -> None:
     """
-    Rebuild BM25 and TurboVec indexes directly from DuckDB chunks.
+    Rebuild lexical and dense search indexes (Tantivy + USearch INT8 or legacy) from DuckDB chunks.
 
     Alias: `rag rx`
     """
@@ -766,6 +779,41 @@ def reindex_command() -> None:
 def reindex_alias() -> None:
     """Shorthand for `rag reindex`."""
     reindex_command()
+
+
+# ---------------------------------------------------------------------------
+# rag reset
+# ---------------------------------------------------------------------------
+@app.command(name="reset", rich_help_panel="Pipeline Operations")
+def reset_command(
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+) -> None:
+    """Clear all indexed documents, chunks, search indexes, and quarantine files."""
+    from ragnarok.core.config import load_config, resolve_repo_path
+    from ragnarok.storage.database import clear_library_corpus
+
+    if not yes and not typer.confirm("Clear all indexed documents, indexes, and quarantine files?"):
+        console.print("[dim]Cancelled.[/dim]")
+        return
+
+    config = load_config()
+    result = clear_library_corpus(
+        db_path=resolve_repo_path(config.secrets.db_path),
+        bm25_path=resolve_repo_path("data/indexes/bm25"),
+        dense_path=resolve_repo_path("data/indexes/dense"),
+        quarantine_path=resolve_repo_path(config.guardrails.quarantine_directory),
+        extra_dirs=(
+            resolve_repo_path("data/parsed"),
+            resolve_repo_path("data/raw"),
+            resolve_repo_path("data/staging"),
+            resolve_repo_path("data/uploads"),
+        ),
+    )
+    console.print(
+        f"[bold green]✓ Library cleared[/bold green]: "
+        f"{result['deleted_documents']} documents, {result['deleted_chunks']} chunks, "
+        f"{result['cleared_artifacts']} artifacts removed."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -817,14 +865,38 @@ def stats_command() -> None:
             return total / (1024 * 1024)
 
         child_cnt = health["child_chunk_count"]
+        use_tantivy_usearch = (
+            config.indexing.backend == "tantivy_usearch" and not config.raes.enabled
+        )
+        tantivy_path = resolve_repo_path(config.indexing.tantivy_dir)
+        usearch_dir = resolve_repo_path(config.indexing.usearch_path).parent
+        if use_tantivy_usearch:
+            lexical_size_mb = dir_size_mb(tantivy_path)
+            dense_size_mb = dir_size_mb(usearch_dir)
+            lexical_label = "Tantivy Lexical Index"
+            lexical_path_label = config.indexing.tantivy_dir.rstrip("/") + "/"
+            dense_label = f"USearch {config.indexing.usearch_dtype.upper()} Dense Index"
+            dense_path_label = str(Path(config.indexing.usearch_path).parent).rstrip("/") + "/"
+        else:
+            lexical_size_mb = dir_size_mb(bm25_path)
+            dense_size_mb = dir_size_mb(dense_path)
+            lexical_label = "BM25s Lexical Index"
+            lexical_path_label = "data/indexes/bm25/"
+            dense_label = "TurboVec Dense Index"
+            dense_path_label = "data/indexes/dense/"
+
         index_stats: dict[str, Any] = {
             "bm25_terms": child_cnt if child_cnt is not None else "N/A",
-            "bm25_size_mb": dir_size_mb(bm25_path),
+            "bm25_size_mb": lexical_size_mb,
             "bm25_ready": health["bm25_index_ready"],
+            "lexical_label": lexical_label,
+            "lexical_path": lexical_path_label,
             "dense_vectors": child_cnt if child_cnt is not None else "N/A",
             "dense_dim": config.dense_retrieval.vector_dimension,
-            "dense_size_mb": dir_size_mb(dense_path),
+            "dense_size_mb": dense_size_mb,
             "dense_ready": health["dense_index_ready"],
+            "dense_label": dense_label,
+            "dense_path": dense_path_label,
             "db_size_mb": (
                 health["db_size_bytes"] / (1024 * 1024)
                 if health["db_size_bytes"] is not None
@@ -889,11 +961,11 @@ def raes_command() -> None:
         with pool.connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM evidence_records;")
             ev_count = cur.fetchone()[0]
-            cur.execute("SELECT COUNT(*) FROM evidence_decisions;")
+            cur.execute("SELECT COUNT(*) FROM eligibility_decisions;")
             dec_count = cur.fetchone()[0]
         grid.add_row(
             "EvidenceRegistry (DuckDB)",
-            f"evidence_records={ev_count} · evidence_decisions={dec_count}",
+            f"evidence_records={ev_count} · eligibility_decisions={dec_count}",
         )
     except Exception as exc:
         err_msg = str(exc).splitlines()[0]

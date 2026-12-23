@@ -78,6 +78,7 @@ class ReplSession:
         self.last_candidates: list[ChildResultCandidate] = []
         self.last_context_payload: AssembledContextPayload | None = None
         self.last_stage_latencies: dict[str, float] = {}
+        self._guard_service: Any = None
 
     def print_banner(self) -> None:
         """Renders the minimal REPL session welcome banner."""
@@ -297,6 +298,14 @@ class ReplSession:
             )
 
         self.console.print(table)
+        raes_tel = getattr(self.last_context_payload, "raes_telemetry", None)
+        if isinstance(raes_tel, dict) and raes_tel:
+            self.console.print(
+                f"[dim]RAES-OPT: active={raes_tel.get('raes_opt_active', False)} · "
+                f"admitted={raes_tel.get('admitted_count', '?')} · "
+                f"rejected={raes_tel.get('rejected_count', '?')} · "
+                f"conflicts={raes_tel.get('conflicts_preserved', 0)}[/dim]"
+            )
 
     def _display_single_source(self, index: int) -> None:
         """Displays full text and metadata for a specific source block [N]."""
@@ -411,10 +420,13 @@ class ReplSession:
             )
 
             # 0. Input Guardrails Check
-            from ragnarok.guardrails import GuardrailsService, format_guardrail_refusal
+            if self._guard_service is None:
+                from ragnarok.guardrails import GuardrailsService
 
-            guard_service = GuardrailsService.from_config(config=config)
-            guard_decision = guard_service.validate_input(query)
+                self._guard_service = GuardrailsService.from_config(config=config)
+            from ragnarok.guardrails import format_guardrail_refusal
+
+            guard_decision = self._guard_service.validate_input(query, history=self.history)
             if not guard_decision.is_safe or (
                 config.guardrails.strict_mode and not guard_decision.is_topical
             ):
@@ -423,6 +435,15 @@ class ReplSession:
                 self.console.rule(
                     "[bold red]────────────────────────────────────────────────────────────────────────[/bold red]"
                 )
+                return
+
+            from ragnarok.core.conversational import match_instant_reply
+
+            instant = match_instant_reply(query)
+            if instant is not None:
+                self.console.print(f"\n[bold cyan]RAGnarok[/bold cyan] [dim](instant · {instant.intent})[/dim]\n{instant.reply}\n")
+                self.history.append({"role": "user", "content": query})
+                self.history.append({"role": "assistant", "content": instant.reply})
                 return
 
             # Derive contextualized query for retrieval
@@ -437,6 +458,18 @@ class ReplSession:
                 budget=config.context_management.max_tokens,
                 multi_hop=self.multi_hop_enabled,
             )
+
+            if not getattr(context_payload, "context_blocks", None):
+                from ragnarok.core.conversational import match_empty_corpus_overview
+
+                overview = match_empty_corpus_overview(query)
+                if overview is not None:
+                    self.console.print(
+                        f"\n[bold cyan]RAGnarok[/bold cyan] [dim](built-in overview)[/dim]\n{overview}\n"
+                    )
+                    self.history.append({"role": "user", "content": query})
+                    self.history.append({"role": "assistant", "content": overview})
+                    return
 
             # Cache last retrieval artifacts for on-demand inspection
             self.last_candidates = candidates
@@ -564,6 +597,10 @@ def run_repl(console: Console | None = None) -> None:
     target_console = console if console is not None else Console()
     session = ReplSession(console=target_console)
     session.print_banner()
+
+    from ragnarok.retrieval.pipeline import start_background_warmup
+
+    start_background_warmup()
 
     prompt_session: Any = None
     if sys.stdin.isatty():

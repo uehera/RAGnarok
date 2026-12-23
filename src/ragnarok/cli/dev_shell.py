@@ -91,7 +91,9 @@ class DevShellSession:
             "Operations",
             "Ingest & chunk documents into vault with auto-indexing",
         )
-        table.add_row("reindex (rx)", "Operations", "Rebuild BM25 and TurboVec indexes from DuckDB")
+        table.add_row(
+            "reindex (rx)", "Operations", "Rebuild lexical & dense search indexes from DuckDB"
+        )
         table.add_row(
             "doctor (doc)", "Diagnostics", "Run 6-point environment, DB, and accelerator checks"
         )
@@ -128,7 +130,9 @@ class DevShellSession:
             "embed <text>", "Probe", "Measure embedding latency and vector dimensions (384)"
         )
         table.add_row(
-            "bm25 <query>", "Probe", "Inspect lexical tokenization and top-5 BM25 matches"
+            "bm25 <query>",
+            "Probe",
+            "Inspect lexical tokenization and top-5 matches (Tantivy / BM25s)",
         )
         table.add_row(
             "route <query>", "Probe", "Test Self-RAG gate, Query Rewriter, Adaptive Router"
@@ -350,9 +354,10 @@ class DevShellSession:
 
             # Doctor
             elif cmd in ("doctor", "doc"):
+                import typer
                 from ragnarok.cli.main import doctor_command
 
-                with contextlib.suppress(SystemExit):
+                with contextlib.suppress(SystemExit, typer.Exit):
                     doctor_command()
 
             # Stats
@@ -487,12 +492,12 @@ class DevShellSession:
                     return True
                 probe_embed(text=" ".join(args))
 
-            # Probes: BM25
-            elif cmd == "bm25":
+            # Probes: BM25 / Lexical (Tantivy or BM25s)
+            elif cmd in ("bm25", "lexical"):
                 from ragnarok.cli.probes import probe_bm25
 
                 if not args:
-                    self.console.print('[bold red]Usage: bm25 "<query>"[/bold red]')
+                    self.console.print(f'[bold red]Usage: {cmd} "<query>"[/bold red]')
                     return True
                 probe_bm25(query=" ".join(args))
 
@@ -602,6 +607,10 @@ def run_dev_shell(console: Console | None = None) -> None:
     """
     session = DevShellSession(console=console)
     session.print_banner()
+
+    from ragnarok.retrieval.pipeline import start_background_warmup
+
+    start_background_warmup()
 
     prompt_session = None
     if sys.stdin.isatty():
