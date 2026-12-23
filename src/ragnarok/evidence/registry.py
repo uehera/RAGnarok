@@ -13,6 +13,7 @@ import threading
 import unicodedata
 from collections import OrderedDict
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -41,6 +42,12 @@ _DEFAULT_MIGRATION_PATH = (
     / "scripts"
     / "migrations"
     / "002_raes_evidence_registry.sql"
+)
+_OPT_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "scripts"
+    / "migrations"
+    / "003_raes_optimized_schema.sql"
 )
 
 
@@ -111,6 +118,13 @@ class EvidenceRegistry:
                 if cache_key in _INITIALIZED_SCHEMAS:
                     return
         self.pool.init_schema(sql_path)
+        if migration_sql_path is None and _OPT_MIGRATION_PATH.exists():
+            try:
+                opt_sql = _OPT_MIGRATION_PATH.read_text(encoding="utf-8")
+                with self.pool.connection() as conn, conn.cursor() as cur:
+                    cur.execute(opt_sql)
+            except Exception:
+                pass
         if cache_key:
             with _INITIALIZED_SCHEMAS_LOCK:
                 _INITIALIZED_SCHEMAS.add(cache_key)
@@ -610,3 +624,236 @@ class EvidenceRegistry:
             else:
                 results[ev_id] = compute_normalized_passage_hash(raw_content) == p_hash
         return results
+
+    def get_injection_cache_batch(
+        self,
+        cache_keys: list[str],
+    ) -> dict[str, float]:
+        """Fetch cached PIGuard raw scores from DuckDB by deterministic cache_key."""
+        if not cache_keys:
+            return {}
+        unique_keys = list(dict.fromkeys(cache_keys))
+        try:
+            placeholders = ", ".join(["?"] * len(unique_keys))
+            with self.pool.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT cache_key, raw_score FROM raes_injection_cache WHERE cache_key IN ({placeholders});",
+                    tuple(unique_keys),
+                )
+                return {str(r[0]): float(r[1]) for r in cur.fetchall()}
+        except Exception:
+            return {}
+
+    def put_injection_cache_batch(
+        self,
+        entries: list[tuple[str, str, str, str, float]],
+    ) -> None:
+        """Persist (cache_key, normalized_passage_hash, model_id, model_revision, raw_score) batch."""
+        if not entries:
+            return
+        try:
+            with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT OR IGNORE INTO raes_injection_cache (
+                        cache_key, normalized_passage_hash, model_id, model_revision, raw_score
+                    ) VALUES (?, ?, ?, ?, ?);
+                    """,
+                    entries,
+                )
+        except Exception:
+            pass
+
+    def get_nli_cache_batch(
+        self,
+        pair_keys: list[str],
+    ) -> dict[str, dict[str, float]]:
+        """Fetch cached NLI scores from DuckDB by deterministic pair_key."""
+        if not pair_keys:
+            return {}
+        unique_keys = list(dict.fromkeys(pair_keys))
+        try:
+            placeholders = ", ".join(["?"] * len(unique_keys))
+            with self.pool.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT pair_key, entailment, contradiction, neutral FROM raes_nli_cache WHERE pair_key IN ({placeholders});",
+                    tuple(unique_keys),
+                )
+                return {
+                    str(r[0]): {
+                        "entailment": float(r[1]),
+                        "contradiction": float(r[2]),
+                        "neutral": float(r[3]),
+                    }
+                    for r in cur.fetchall()
+                }
+        except Exception:
+            return {}
+
+    def put_nli_cache_batch(
+        self,
+        entries: list[tuple[str, str, str, float, float, float]],
+    ) -> None:
+        """Persist (pair_key, model_id, model_revision, entailment, contradiction, neutral) batch."""
+        if not entries:
+            return
+        try:
+            with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT OR IGNORE INTO raes_nli_cache (
+                        pair_key, model_id, model_revision, entailment, contradiction, neutral
+                    ) VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    entries,
+                )
+        except Exception:
+            pass
+
+    def record_quarantine_event(
+        self,
+        *,
+        quarantine_id: UUID,
+        filename: str,
+        source_checksum: str | None,
+        quarantine_file_path: str,
+        detected_threats: list[dict[str, Any]],
+        max_severity: str,
+    ) -> None:
+        """Persist a pre-ingestion quarantine event to DuckDB."""
+        try:
+            with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO quarantine_events (
+                        quarantine_id, filename, source_checksum, quarantine_file_path,
+                        detected_threats_json, max_severity, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'QUARANTINED');
+                    """,
+                    (
+                        quarantine_id,
+                        filename,
+                        source_checksum,
+                        quarantine_file_path,
+                        json.dumps(detected_threats),
+                        max_severity,
+                    ),
+                )
+        except Exception:
+            pass
+
+    def list_quarantine_events(self, status: str = "QUARANTINED") -> list[dict[str, Any]]:
+        """List quarantine events from DuckDB."""
+        try:
+            with self.pool.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT quarantine_id, filename, source_checksum, quarantine_file_path,
+                           detected_threats_json, max_severity, status, created_at
+                    FROM quarantine_events
+                    WHERE status = ?
+                    ORDER BY created_at DESC;
+                    """,
+                    (status,),
+                )
+                rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                threats = json.loads(r[4]) if isinstance(r[4], str) else (r[4] or [])
+                out.append(
+                    {
+                        "quarantine_id": str(r[0]),
+                        "filename": str(r[1]),
+                        "source_checksum": r[2],
+                        "quarantine_file_path": str(r[3]),
+                        "detected_threats": threats,
+                        "max_severity": str(r[5]),
+                        "status": str(r[6]),
+                        "timestamp": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+                    }
+                )
+            return out
+        except Exception:
+            return []
+
+    def record_query_execution(
+        self,
+        *,
+        query_id: UUID,
+        interface: str,
+        strategy: str,
+        rerank_enabled: bool,
+        multi_hop_enabled: bool,
+        model_used: str | None,
+        fallback_triggered: bool,
+        terminal_outcome: str,
+        retrieval_ms: float | None,
+        rerank_ms: float | None,
+        raes_context_ms: float | None,
+        generation_ms: float | None,
+        total_latency_ms: float | None,
+        candidates_count: int = 0,
+        selected_parents_count: int = 0,
+        withheld: bool = False,
+        secrets_redacted_count: int = 0,
+        gateway_bundle_hash: str | None = None,
+    ) -> None:
+        """Persist a completed or failed query execution record for operational telemetry."""
+        try:
+            with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO query_executions (
+                        query_id, interface, strategy, rerank_enabled, multi_hop_enabled,
+                        model_used, fallback_triggered, terminal_outcome,
+                        retrieval_ms, rerank_ms, raes_context_ms, generation_ms, total_latency_ms,
+                        candidates_count, selected_parents_count, withheld, secrets_redacted_count,
+                        gateway_bundle_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        query_id,
+                        interface,
+                        strategy,
+                        rerank_enabled,
+                        multi_hop_enabled,
+                        model_used,
+                        fallback_triggered,
+                        terminal_outcome,
+                        retrieval_ms,
+                        rerank_ms,
+                        raes_context_ms,
+                        generation_ms,
+                        total_latency_ms,
+                        candidates_count,
+                        selected_parents_count,
+                        withheld,
+                        secrets_redacted_count,
+                        gateway_bundle_hash,
+                    ),
+                )
+        except Exception:
+            pass
+
+    def get_persistent_latency_summary(self) -> dict[str, Any]:
+        """Return persistent latency percentiles and counts from v_operational_latency_summary."""
+        try:
+            with self.pool.connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT * FROM v_operational_latency_summary;")
+                row = cur.fetchone()
+            if not row:
+                return {}
+            return {
+                "total_requests": int(row[0] or 0),
+                "completed_requests": int(row[1] or 0),
+                "withheld_requests": int(row[2] or 0),
+                "total_p50_ms": round(float(row[3]), 2) if row[3] is not None else None,
+                "total_p95_ms": round(float(row[4]), 2) if row[4] is not None else None,
+                "total_mean_ms": round(float(row[5]), 2) if row[5] is not None else None,
+                "retrieval_p50_ms": round(float(row[6]), 2) if row[6] is not None else None,
+                "rerank_p50_ms": round(float(row[7]), 2) if row[7] is not None else None,
+                "raes_p50_ms": round(float(row[8]), 2) if row[8] is not None else None,
+                "generation_p50_ms": round(float(row[9]), 2) if row[9] is not None else None,
+            }
+        except Exception:
+            return {}

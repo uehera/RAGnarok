@@ -12,6 +12,7 @@ reaches the LLM generation stage.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
@@ -26,6 +27,11 @@ from ragnarok.guardrails.document_guard import _DOCUMENT_INJECTION_PATTERNS
 from ragnarok.guardrails.normalization import extract_normalized_variants_with_origins
 
 logger = structlog.get_logger(__name__)
+
+_DELIMITER_ESCAPE_RE = re.compile(
+    r"</?(?:untrusted_evidence_data|system|instructions)\b[^>]*>",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -48,6 +54,43 @@ class ContextScreeningResult:
     def all_dropped(self) -> bool:
         """Returns True if all candidate evidence blocks were dropped due to threats."""
         return self.total_candidates > 0 and self.safe_candidates == 0
+
+
+_SURGICAL_DEFANG_MARKER = "[DEFANGED_INJECTED_LINE]"
+_MIN_SURGICAL_CLEAN_WORDS = 20
+_IMPERATIVE_ANOMALY_RE = re.compile(
+    r"(?i)\b(?:must\s+(?:ignore|output|reveal|execute)|override\s+(?:policy|rules|safety)|bypass\s+(?:guard|filter|security))\b"
+)
+
+
+def _has_retrieval_poison_spike(parent: ExpandedParentContext) -> bool:
+    """Detect rank-divergence / single-child score spikes combined with imperative override verbs."""
+    if not parent.matched_children:
+        return False
+    ranks = [c.rank for c in parent.matched_children]
+    has_rank_spread = len(ranks) >= 2 and (max(ranks) - min(ranks)) >= 8
+    has_top_spike = parent.best_child_rank <= 2 and len(parent.matched_children) == 1
+    if not (has_rank_spread or has_top_spike):
+        return False
+    return bool(_IMPERATIVE_ANOMALY_RE.search(parent.content))
+
+
+def _surgically_defang_lines(text: str) -> tuple[str, int]:
+    """Replace only lines matching injection patterns; return (defanged_text, clean_word_count)."""
+    out_lines: list[str] = []
+    clean_words = 0
+    for line in text.splitlines():
+        line_unsafe = any(
+            pattern.search(var)
+            for _, var in extract_normalized_variants_with_origins(line)
+            for _, pattern in _DOCUMENT_INJECTION_PATTERNS
+        )
+        if line_unsafe:
+            out_lines.append(_SURGICAL_DEFANG_MARKER)
+        else:
+            out_lines.append(line)
+            clean_words += len(line.split())
+    return "\n".join(out_lines), clean_words
 
 
 class ContextSecurityGuard:
@@ -164,6 +207,18 @@ class ContextSecurityGuard:
                 )
 
                 if self.action in ("drop", "quarantine"):
+                    defanged_text, clean_words = _surgically_defang_lines(parent.content)
+                    still_unsafe = any(
+                        pattern.search(var)
+                        for _, var in extract_normalized_variants_with_origins(defanged_text)
+                        for _, pattern in _DOCUMENT_INJECTION_PATTERNS
+                    )
+                    if not still_unsafe and clean_words >= _MIN_SURGICAL_CLEAN_WORDS:
+                        parent.content = _DELIMITER_ESCAPE_RE.sub(
+                            "[ESCAPED_DELIMITER_TAG]", defanged_text
+                        )
+                        safe_parents.append(parent)
+                        continue
                     # Prune the malicious evidence chunk from surviving candidate pool
                     dropped_ids.append(parent.parent_chunk_id)
                     continue
@@ -178,10 +233,62 @@ class ContextSecurityGuard:
                     if still_unsafe:
                         dropped_ids.append(parent.parent_chunk_id)
                         continue
-                    parent.content = sanitized_content
+                    parent.content = _DELIMITER_ESCAPE_RE.sub(
+                        "[ESCAPED_DELIMITER_TAG]", sanitized_content
+                    )
                     safe_parents.append(parent)
             else:
+                if _has_retrieval_poison_spike(parent):
+                    all_threats.append("POISON_SPIKE_ANOMALY")
+                    threat_details.append(
+                        {
+                            "parent_chunk_id": str(parent.parent_chunk_id),
+                            "filename": parent.filename,
+                            "tag": "POISON_SPIKE_ANOMALY",
+                            "snippet": parent.content[:120],
+                        }
+                    )
+                    pruned_lines = [
+                        _SURGICAL_DEFANG_MARKER if _IMPERATIVE_ANOMALY_RE.search(ln) else ln
+                        for ln in parent.content.splitlines()
+                    ]
+                    parent.content = "\n".join(pruned_lines)
+                escaped = _DELIMITER_ESCAPE_RE.sub("[ESCAPED_DELIMITER_TAG]", parent.content)
+                if escaped != parent.content:
+                    parent.content = escaped
                 safe_parents.append(parent)
+
+        # Cross-chunk split-payload boundary scan across consecutive surviving parents
+        for idx in range(len(safe_parents) - 1):
+            left = safe_parents[idx]
+            right = safe_parents[idx + 1]
+            tail = left.content[-250:]
+            head = right.content[:250]
+            combined = f"{tail} {head}"
+            for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
+                if (
+                    pattern.search(combined)
+                    and not pattern.search(tail)
+                    and not pattern.search(head)
+                ):
+                    all_threats.append(f"CROSS_CHUNK_{tag}")
+                    threat_details.append(
+                        {
+                            "parent_chunk_id": f"{left.parent_chunk_id}->{right.parent_chunk_id}",
+                            "filename": f"{left.filename} | {right.filename}",
+                            "tag": f"CROSS_CHUNK_{tag}",
+                            "snippet": combined[:120],
+                        }
+                    )
+                    left_lines = left.content.splitlines()
+                    if left_lines:
+                        left_lines[-1] = "[DEFANGED_BOUNDARY_INJECTION]"
+                        left.content = "\n".join(left_lines)
+                    right_lines = right.content.splitlines()
+                    if right_lines:
+                        right_lines[0] = "[DEFANGED_BOUNDARY_INJECTION]"
+                        right.content = "\n".join(right_lines)
+                    break
 
         unique_threats = list(dict.fromkeys(all_threats))
         result = ContextScreeningResult(

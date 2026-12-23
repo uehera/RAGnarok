@@ -701,7 +701,9 @@ class DebertaPromptInjectionClassifier:
                 else:
                     cls_id = getattr(self._tokenizer, "cls_token_id", None)
                     sep_id = getattr(self._tokenizer, "sep_token_id", None)
-                    full_ids = [int(cls_id), *chunk_ids, int(sep_id)]
+                    prefix = [int(cls_id)] if cls_id is not None else []
+                    suffix = [int(sep_id)] if sep_id is not None else []
+                    full_ids = [*prefix, *chunk_ids, *suffix]
                 all_full_windows.append(full_ids)
                 owners.append(idx)
 

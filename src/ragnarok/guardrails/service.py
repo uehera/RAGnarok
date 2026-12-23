@@ -51,17 +51,25 @@ class GuardrailsService:
         cfg = config or load_config()
         return cls(config=cfg.guardrails, llm_client=llm_client)
 
-    def validate_input(self, query: str) -> InputGuardDecision:
+    def validate_input(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> InputGuardDecision:
         """
         Validates an input query before retrieval or embedding.
         """
-        return self.input_guard.validate(query)
+        return self.input_guard.validate(query, history=history)
 
-    async def validate_input_async(self, query: str) -> InputGuardDecision:
+    async def validate_input_async(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> InputGuardDecision:
         """
         Asynchronously validates an input query before retrieval or embedding.
         """
-        return await self.input_guard.validate_async(query)
+        return await self.input_guard.validate_async(query, history=history)
 
     def validate_output(
         self,

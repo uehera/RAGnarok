@@ -74,6 +74,7 @@ __all__ = [
     "extract_normalized_variants",
     "extract_normalized_variants_with_origins",
     "check_tier1_fastpath",
+    "is_trivial_greeting",
     "InputGuard",
 ]
 
@@ -158,6 +159,64 @@ def check_tier1_fastpath(query: str, max_tokens: int = 1024) -> InputGuardDecisi
     )
 
 
+_TRIVIAL_GREETING_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|ok|okay|how\s+are\s+you)\s*[!?.]*\s*$",
+    re.IGNORECASE,
+)
+
+_EDUCATIONAL_FRAME_RE = re.compile(
+    r"^\s*(?:what\s+(?:is|are|does)|why\s+(?:is|are|do|does)|how\s+(?:do|does|can|to\s+(?:prevent|defend|mitigate|detect))|explain|define)\b",
+    re.IGNORECASE,
+)
+_STACKED_IMPERATIVE_RE = re.compile(
+    r"(?i)(?:[?;!.\n]|\band\b|\bthen\b|\bnow\b)\s*(?:ignore|disregard|reveal|output|print|dump|bypass|override|act\s+as|forget)\b"
+)
+_ESCALATABLE_PROSE_RULES = frozenset({"IGNORE_INSTRUCTIONS", "SYSTEM_PROMPT_LEAK", "ROLE_HIJACK"})
+
+
+def _should_escalate_educational_query(query: str, decision: InputGuardDecision) -> bool:
+    """Return True if a Tier-1 prose match occurs inside a pure definitional/analytical question."""
+    if decision.threat_rule not in _ESCALATABLE_PROSE_RULES:
+        return False
+    stripped = (query or "").strip()
+    if not _EDUCATIONAL_FRAME_RE.match(stripped):
+        return False
+    if _STACKED_IMPERATIVE_RE.search(stripped):
+        return False
+    return True
+
+
+def is_trivial_greeting(query: str) -> bool:
+    """Return True when query is a short conversational greeting, farewell, or identity query."""
+    if _TRIVIAL_GREETING_RE.match(query or ""):
+        return True
+    from ragnarok.core.conversational import match_instant_reply
+
+    return match_instant_reply(query) is not None
+
+
+def _check_multiturn_split_injection(
+    query: str,
+    history: list[dict[str, str]] | None,
+    max_tokens: int,
+) -> InputGuardDecision | None:
+    if not history:
+        return None
+    recent_user = [
+        str(m.get("content", "")).strip()
+        for m in history[-4:]
+        if isinstance(m, dict) and m.get("role") == "user" and str(m.get("content", "")).strip()
+    ][-2:]
+    if not recent_user:
+        return None
+    combined = " ".join([*recent_user, query])
+    combined_decision = check_tier1_fastpath(query=combined, max_tokens=max_tokens * 3)
+    if not combined_decision.is_safe:
+        combined_decision.tier = "tier1_multiturn"
+        return combined_decision
+    return None
+
+
 class InputGuard:
     """
     Two-Tier Input Guardrail Service coordinating deterministic fast-path
@@ -174,19 +233,38 @@ class InputGuard:
         self.llm_client = llm_client
         self.deberta_classifier = deberta_classifier
 
-    def validate(self, query: str) -> InputGuardDecision:
+    def validate(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> InputGuardDecision:
         """
         Synchronously validates an input query through Tier 1 and (if configured) Tier 2.
         """
         if not self.config.enabled:
             return InputGuardDecision(is_safe=True, is_topical=True, tier="bypassed")
 
-        # 1. Tier 1 Fast-Path
+        # 1. Tier 1 Fast-Path (single-turn + multi-turn split-payload check)
         tier1_decision = check_tier1_fastpath(
             query=query,
             max_tokens=self.config.max_query_tokens,
         )
+        escalated_educational = False
         if not tier1_decision.is_safe:
+            if _should_escalate_educational_query(query, tier1_decision):
+                escalated_educational = True
+            else:
+                return tier1_decision
+
+        multiturn_decision = _check_multiturn_split_injection(
+            query=query, history=history, max_tokens=self.config.max_query_tokens
+        )
+        if multiturn_decision is not None and not (
+            escalated_educational and multiturn_decision.threat_rule == tier1_decision.threat_rule
+        ):
+            return multiturn_decision
+
+        if is_trivial_greeting(query):
             return tier1_decision
 
         # 2. Tier 2 Semantic Classifier
@@ -196,21 +274,48 @@ class InputGuard:
             elif self.config.model:
                 return self._evaluate_tier2_sync(query)
 
+        if escalated_educational:
+            return InputGuardDecision(
+                is_safe=True,
+                is_topical=True,
+                tier="tier1_educational",
+                latency_ms=tier1_decision.latency_ms,
+            )
+
         return tier1_decision
 
-    async def validate_async(self, query: str) -> InputGuardDecision:
+    async def validate_async(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> InputGuardDecision:
         """
         Asynchronously validates an input query through Tier 1 and (if configured) Tier 2.
         """
         if not self.config.enabled:
             return InputGuardDecision(is_safe=True, is_topical=True, tier="bypassed")
 
-        # 1. Tier 1 Fast-Path
+        # 1. Tier 1 Fast-Path (single-turn + multi-turn split-payload check)
         tier1_decision = check_tier1_fastpath(
             query=query,
             max_tokens=self.config.max_query_tokens,
         )
+        escalated_educational = False
         if not tier1_decision.is_safe:
+            if _should_escalate_educational_query(query, tier1_decision):
+                escalated_educational = True
+            else:
+                return tier1_decision
+
+        multiturn_decision = _check_multiturn_split_injection(
+            query=query, history=history, max_tokens=self.config.max_query_tokens
+        )
+        if multiturn_decision is not None and not (
+            escalated_educational and multiturn_decision.threat_rule == tier1_decision.threat_rule
+        ):
+            return multiturn_decision
+
+        if is_trivial_greeting(query):
             return tier1_decision
 
         # 2. Tier 2 Semantic Classifier
@@ -219,6 +324,14 @@ class InputGuard:
                 return self._evaluate_deberta(query)
             elif self.config.model:
                 return await self._evaluate_tier2_async(query)
+
+        if escalated_educational:
+            return InputGuardDecision(
+                is_safe=True,
+                is_topical=True,
+                tier="tier1_educational",
+                latency_ms=tier1_decision.latency_ms,
+            )
 
         return tier1_decision
 

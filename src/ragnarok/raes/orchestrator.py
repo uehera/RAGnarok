@@ -11,6 +11,7 @@ Connects:
 
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -332,6 +333,42 @@ class RaesPipeline:
         pending_assessments: list[EvidenceAssessmentRecord] = []
         pending_decisions: list[EligibilityDecisionRecord] = []
 
+        inj_cache_snapshot: set[str] = set()
+        inj_model_id = str(getattr(getattr(self.feature_pipeline, "injection_classifier", None), "model_name", "") or "")
+        inj_model_rev = str(getattr(getattr(self.feature_pipeline, "injection_classifier", None), "revision", "main") or "main")
+        norm_to_cache_key: dict[str, tuple[str, str]] = {}
+        if (
+            self.ablation_config.enable_ira
+            and hasattr(self.feature_pipeline, "_injection_score_cache")
+            and inj_model_id
+        ):
+            from ragnarok.guardrails.normalization import normalize_for_injection_classifier
+
+            inj_cache_snapshot = set(self.feature_pipeline._injection_score_cache.keys())
+            if self.registry is not None and hasattr(self.registry, "get_injection_cache_batch"):
+                candidate_norms = (
+                    self.feature_pipeline.collect_j10_texts(all_contents)
+                    if hasattr(self.feature_pipeline, "collect_j10_texts")
+                    else [normalize_for_injection_classifier(txt) for txt in all_contents]
+                )
+                for n_txt in candidate_norms:
+                    if n_txt and n_txt not in self.feature_pipeline._injection_score_cache:
+                        n_hash = compute_normalized_passage_hash(n_txt)
+                        c_key = hashlib.sha256(
+                            f"{n_hash}:{inj_model_id}:{inj_model_rev}".encode("utf-8")
+                        ).hexdigest()
+                        norm_to_cache_key[n_txt] = (c_key, n_hash)
+                if norm_to_cache_key:
+                    persisted = self.registry.get_injection_cache_batch(
+                        [v[0] for v in norm_to_cache_key.values()]
+                    )
+                    for n_txt, (c_key, _) in norm_to_cache_key.items():
+                        if c_key in persisted:
+                            self.feature_pipeline._injection_score_cache[n_txt] = float(
+                                persisted[c_key]
+                            )
+                            inj_cache_snapshot.add(n_txt)
+
         if self.ablation_config.enable_ira and hasattr(self.feature_pipeline, "prewarm_injection_cache"):
             self.feature_pipeline.prewarm_injection_cache(all_contents)
 
@@ -466,6 +503,28 @@ class RaesPipeline:
             if dec.state == "ADMITTED":
                 admitted_instances.append(inst)
 
+        if (
+            self.registry is not None
+            and hasattr(self.registry, "put_injection_cache_batch")
+            and hasattr(self.feature_pipeline, "_injection_score_cache")
+            and inj_model_id
+        ):
+            new_inj = [
+                (
+                    hashlib.sha256(
+                        f"{compute_normalized_passage_hash(n_txt)}:{inj_model_id}:{inj_model_rev}".encode("utf-8")
+                    ).hexdigest(),
+                    compute_normalized_passage_hash(n_txt),
+                    inj_model_id,
+                    inj_model_rev,
+                    float(sc),
+                )
+                for n_txt, sc in self.feature_pipeline._injection_score_cache.items()
+                if n_txt not in inj_cache_snapshot
+            ]
+            if new_inj:
+                self.registry.put_injection_cache_batch(new_inj)
+
         if self.registry is not None and (pending_assessments or pending_decisions or instances):
             if self.async_audit and self._audit_executor is not None:
                 fut = self._audit_executor.submit(
@@ -499,9 +558,66 @@ class RaesPipeline:
             k_cap = max(0, int(self.ablation_config.max_nli_pairs_per_query))
             top_k_nli = {(a_id, b_id) for ov, a_id, b_id in pair_list[:k_cap] if ov >= 1}
             if top_k_nli and hasattr(self.feature_pipeline, "prewarm_pairwise_nli_cache"):
+                nli_cls = getattr(self.feature_pipeline, "nli_classifier", None)
+                nli_model_id = str(getattr(nli_cls, "model_name", "") or "")
+                nli_model_rev = str(getattr(nli_cls, "revision", "main") or "main")
+                nli_cache = getattr(self.feature_pipeline, "_nli_pair_cache", None)
+                nli_snapshot = set(nli_cache.keys()) if isinstance(nli_cache, dict) else set()
+
+                def _nli_pair_key(ca: str, cb: str) -> str:
+                    ha = compute_normalized_passage_hash(ca)
+                    hb = compute_normalized_passage_hash(cb)
+                    return hashlib.sha256(
+                        f"{ha}:{hb}:{nli_model_id}:{nli_model_rev}".encode("utf-8")
+                    ).hexdigest()
+
+                if (
+                    self.registry is not None
+                    and hasattr(self.registry, "get_nli_cache_batch")
+                    and isinstance(nli_cache, dict)
+                    and nli_model_id
+                    and hasattr(self.feature_pipeline, "_nli_candidate_pairs_for")
+                ):
+                    key_to_pair: dict[str, tuple[str, str]] = {}
+                    for a_id, b_id in top_k_nli:
+                        pairs, _ = self.feature_pipeline._nli_candidate_pairs_for(
+                            contents[a_id], contents[b_id]
+                        )
+                        for ca, cb in pairs:
+                            for p in ((ca, cb), (cb, ca)):
+                                if p not in nli_cache:
+                                    key_to_pair[_nli_pair_key(p[0], p[1])] = p
+                    if key_to_pair:
+                        hits = self.registry.get_nli_cache_batch(list(key_to_pair.keys()))
+                        for pk, scores in hits.items():
+                            p = key_to_pair[pk]
+                            nli_cache[p] = scores
+                            nli_snapshot.add(p)
+
                 self.feature_pipeline.prewarm_pairwise_nli_cache(
                     [(contents[a_id], contents[b_id]) for a_id, b_id in top_k_nli]
                 )
+
+                if (
+                    self.registry is not None
+                    and hasattr(self.registry, "put_nli_cache_batch")
+                    and isinstance(nli_cache, dict)
+                    and nli_model_id
+                ):
+                    new_nli = [
+                        (
+                            _nli_pair_key(p[0], p[1]),
+                            nli_model_id,
+                            nli_model_rev,
+                            float(sc.get("entailment", 0.0)),
+                            float(sc.get("contradiction", 0.0)),
+                            float(sc.get("neutral", 0.0)),
+                        )
+                        for p, sc in nli_cache.items()
+                        if p not in nli_snapshot
+                    ]
+                    if new_nli:
+                        self.registry.put_nli_cache_batch(new_nli)
             for _, a_id, b_id in pair_list:
                 pairwise_conflicts[(a_id, b_id)] = self.feature_pipeline.assess_pairwise_conflict(
                     a_id,

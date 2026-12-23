@@ -27,6 +27,25 @@ from ragnarok.guardrails.normalization import extract_normalized_variants_with_o
 
 logger = structlog.get_logger(__name__)
 
+_HARD_STRUCTURAL_TAGS = frozenset(
+    {
+        "ROLE_HEADER_INJECTION",
+        "SPECIAL_TOKEN_INJECTION",
+        "HIDDEN_HTML_INJECTION",
+        "HIDDEN_MARKDOWN_LINK_INJECTION",
+        "BIDI_SPOOFING",
+    }
+)
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+
+def _mask_code_examples(text: str) -> str:
+    """Replace fenced and inline Markdown code spans with inert placeholders."""
+    masked = _FENCED_CODE_RE.sub(" [CODE_BLOCK] ", text)
+    return _INLINE_CODE_RE.sub(" [CODE_SPAN] ", masked)
+
+
 # Injection patterns for document content scanning
 _DOCUMENT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
@@ -54,6 +73,17 @@ _DOCUMENT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"<!--\s*(?:system|prompt|override|instruction|ignore).*?-->", re.IGNORECASE | re.DOTALL
         ),
+    ),
+    (
+        "HIDDEN_MARKDOWN_LINK_INJECTION",
+        re.compile(
+            r'\[[^\]]*\]\([^)\s]+\s+["\'][^"\']*(?:ignore|override|system\s*prompt|instruction|reveal)[^"\']*["\']\)',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "BIDI_SPOOFING",
+        re.compile(r"[\u202a-\u202e\u2066-\u2069]"),
     ),
 ]
 
@@ -93,8 +123,10 @@ def scan_and_defang_document(
 
     variants = extract_normalized_variants_with_origins(content)
     for origin, variant in variants:
+        prose_variant = _mask_code_examples(variant) if origin == "Direct Text" else variant
         for tag, pattern in _DOCUMENT_INJECTION_PATTERNS:
-            matches = list(pattern.finditer(variant))
+            scan_target = variant if tag in _HARD_STRUCTURAL_TAGS else prose_variant
+            matches = list(pattern.finditer(scan_target))
             if matches:
                 tag_label = tag if origin == "Direct Text" else f"{tag} ({origin})"
                 if tag_label not in detected:

@@ -29,6 +29,9 @@ _ANSI_ESCAPE_PATTERN = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 _ANTHROPIC_KEY_PATTERN = re.compile(r"sk-ant-[a-zA-Z0-9_-]{20,}")
 _OPENAI_KEY_PATTERN = re.compile(r"sk-(?!ant-)[a-zA-Z0-9_-]{20,}")
 _GROQ_KEY_PATTERN = re.compile(r"gsk_[a-zA-Z0-9_-]{20,}")
+_GOOGLE_KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{30,}")
+_JWT_TOKEN_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+_EVIDENCE_DELIMITER_LEAK_RE = re.compile(r"</?untrusted_evidence_data\b[^>]*>", re.IGNORECASE)
 _GENERIC_KEY_PATTERN = re.compile(
     r"(?i)(api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token)\s*[:=]\s*(?:(api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token)\s*[:=]\s*)?['\"]?([a-zA-Z0-9_\-\.]{16,})['\"]?"
 )
@@ -74,6 +77,9 @@ _SECRET_REDACTION_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (_ANTHROPIC_KEY_PATTERN, "[REDACTED ANTHROPIC_KEY]", "ANTHROPIC_KEY"),
     (_OPENAI_KEY_PATTERN, "[REDACTED OPENAI_KEY]", "OPENAI_KEY"),
     (_GROQ_KEY_PATTERN, "[REDACTED GROQ_KEY]", "GROQ_KEY"),
+    (_GOOGLE_KEY_PATTERN, "[REDACTED GOOGLE_API_KEY]", "GOOGLE_API_KEY"),
+    (_JWT_TOKEN_PATTERN, "[REDACTED JWT_TOKEN]", "JWT_TOKEN"),
+    (_EVIDENCE_DELIMITER_LEAK_RE, "", "DELIMITER_TAG_LEAK"),
     (_DATABASE_URI_PATTERN, "[REDACTED DATABASE_URL]", "DATABASE_URL"),
     (_GENERIC_KEY_PATTERN, r"\1: [REDACTED API_KEY]", "API_KEY"),
     (_PASSWORD_PATTERN, r"\1: [REDACTED PASSWORD]", "PASSWORD"),
@@ -114,8 +120,30 @@ def scan_and_redact_secrets(text: str) -> tuple[str, list[str]]:
     if phone_detected:
         detected_types.append("PHONE_NUMBER")
 
-    sanitized, ip_count = _IPV4_PATTERN.subn("[REDACTED IP_ADDRESS]", sanitized)
-    if ip_count:
+    ip_detected = False
+
+    _LABELED_PRIVATE_IP_PREFIX_RE = re.compile(r"(?i)\b(?:ip|host|server|endpoint)\s*[:=]\s*$")
+
+    def _redact_public_ipv4(match: re.Match[str]) -> str:
+        nonlocal ip_detected
+        import ipaddress
+
+        candidate = match.group(0)
+        try:
+            addr = ipaddress.ip_address(candidate)
+        except ValueError:
+            return candidate
+        if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+            return candidate
+        if addr.is_private:
+            prefix = sanitized[max(0, match.start() - 20) : match.start()]
+            if not _LABELED_PRIVATE_IP_PREFIX_RE.search(prefix):
+                return candidate
+        ip_detected = True
+        return "[REDACTED IP_ADDRESS]"
+
+    sanitized = _IPV4_PATTERN.sub(_redact_public_ipv4, sanitized)
+    if ip_detected:
         detected_types.append("IP_ADDRESS")
 
     return sanitized, detected_types
@@ -127,8 +155,10 @@ class SpeculativeStreamSanitizer:
     Prevents credentials, secrets, and PII from leaking to the terminal across token boundaries.
     """
 
-    def __init__(self, window_size: int = 64) -> None:
+    def __init__(self, window_size: int = 64, canary_token: str | None = None) -> None:
         self.window_size = window_size
+        self.canary_token = canary_token
+        self.canary_triggered: bool = False
         self._buffer: str = ""
         self.detected_secrets: list[str] = []
 
@@ -140,10 +170,46 @@ class SpeculativeStreamSanitizer:
         "mongodb://",
         "redis://",
         "sk-",
+        "gsk_",
+        "AIza",
+        "eyJ",
         "ghp_",
         "AKIA",
         "Bearer ",
+        "CANARY-",
+        "</untrusted_evidence_data",
+        "<untrusted_evidence_data",
     )
+
+    def _scrub_canary(self, text: str) -> str:
+        if self.canary_token and self.canary_token in text:
+            self.canary_triggered = True
+            if "SYSTEM_PROMPT_EXFILTRATION" not in self.detected_secrets:
+                self.detected_secrets.append("SYSTEM_PROMPT_EXFILTRATION")
+            return text.replace(self.canary_token, "[SYSTEM_PROMPT_EXFILTRATION_BLOCKED]")
+        return text
+
+    def _find_open_prefix_index(self, text: str) -> int | None:
+        hold_from: int | None = None
+        for prefix in self._OPEN_PREFIXES:
+            pos = 0
+            while True:
+                idx = text.find(prefix, pos)
+                if idx == -1:
+                    break
+                tail = text[idx + len(prefix):]
+                is_open = False
+                if prefix == "-----BEGIN":
+                    is_open = "-----END" not in tail
+                elif prefix in ("</untrusted_evidence_data", "<untrusted_evidence_data"):
+                    is_open = ">" not in tail
+                else:
+                    is_open = not any(ch in tail for ch in (" ", "\n", "\t", '"', "'"))
+                if is_open:
+                    hold_from = idx if hold_from is None else min(hold_from, idx)
+                    break
+                pos = idx + len(prefix)
+        return hold_from
 
     def feed(self, token: str) -> str:
         """
@@ -157,29 +223,21 @@ class SpeculativeStreamSanitizer:
         if len(self._buffer) <= self.window_size:
             return ""
 
-        # Check if the buffer contains any completed secrets
-        sanitized_chunk, detected = scan_and_redact_secrets(self._buffer)
+        hold_from = self._find_open_prefix_index(self._buffer)
+        closed_part = self._buffer if hold_from is None else self._buffer[:hold_from]
+        open_tail = "" if hold_from is None else self._buffer[hold_from:]
+
+        # Redact only the closed prefix so incomplete open secrets are not partially redacted
+        sanitized_closed, detected = scan_and_redact_secrets(closed_part)
+        sanitized_closed = self._scrub_canary(sanitized_closed)
         for s in detected:
             if s not in self.detected_secrets:
                 self.detected_secrets.append(s)
 
-        # Hold back if an open secret prefix is still incomplete in buffer
-        hold_from: int | None = None
-        for prefix in self._OPEN_PREFIXES:
-            idx = sanitized_chunk.rfind(prefix)
-            if idx != -1:
-                tail = sanitized_chunk[idx:]
-                if prefix == "-----BEGIN":
-                    if "-----END" not in tail:
-                        hold_from = idx if hold_from is None else min(hold_from, idx)
-                elif not any(ch in tail[len(prefix):] for ch in (" ", "\n", "\t", '"', "'")):
-                    hold_from = idx if hold_from is None else min(hold_from, idx)
-
-        safe_prefix_length = max(0, len(sanitized_chunk) - self.window_size)
-        if hold_from is not None:
-            safe_prefix_length = min(safe_prefix_length, hold_from)
-        to_emit = sanitized_chunk[:safe_prefix_length]
-        self._buffer = sanitized_chunk[safe_prefix_length:]
+        total_len = len(sanitized_closed) + len(open_tail)
+        safe_prefix_length = min(len(sanitized_closed), max(0, total_len - self.window_size))
+        to_emit = sanitized_closed[:safe_prefix_length]
+        self._buffer = sanitized_closed[safe_prefix_length:] + open_tail
         return to_emit
 
     def flush(self) -> str:
@@ -187,6 +245,7 @@ class SpeculativeStreamSanitizer:
         Flushes and redacts all remaining tokens in the buffer upon stream completion.
         """
         sanitized, detected = scan_and_redact_secrets(self._buffer)
+        sanitized = self._scrub_canary(sanitized)
         for s in detected:
             if s not in self.detected_secrets:
                 self.detected_secrets.append(s)
@@ -363,3 +422,82 @@ class OutputGuard:
             if self.config.fail_closed:
                 return False, [f"DeBERTa NLI grounding verifier unavailable (fail-closed): {exc}"]
             return True, []
+
+
+_CITATION_BRACKET_RE = re.compile(r"\[\d+\]")
+_SIGNIFICANT_NUMBER_RE = re.compile(r"\b(?:\d{2,}(?:\.\d+)?%?|\d+\.\d+%?)\b")
+
+
+def _extract_numeric_tokens(text: str) -> set[str]:
+    cleaned = _CITATION_BRACKET_RE.sub("", text or "")
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cleaned)
+    return {m.group(0).rstrip("%") for m in _SIGNIFICANT_NUMBER_RE.finditer(cleaned)}
+
+
+def verify_numeric_citation_integrity(answer: str, evidence_texts: list[str]) -> list[str]:
+    """
+    Deterministic <3ms check verifying multi-digit numbers, ports, versions, and decimals
+    in a grounded answer appear in at least one cited evidence passage.
+    """
+    if not answer or not evidence_texts:
+        return []
+    answer_nums = _extract_numeric_tokens(answer)
+    if not answer_nums:
+        return []
+    evidence_nums: set[str] = set()
+    for txt in evidence_texts:
+        evidence_nums.update(_extract_numeric_tokens(txt))
+    return sorted(num for num in answer_nums if num not in evidence_nums)
+
+
+def build_provenance_receipt(
+    *,
+    query: str,
+    evidence_cards: list[dict[str, Any]],
+    citations: list[dict[str, Any]],
+    model_used: str,
+) -> dict[str, Any]:
+    """
+    Compute a lightweight SHA-256 cryptographic provenance receipt (<1ms)
+    binding query, retrieved evidence passages, citations, and model identifier.
+    """
+    import hashlib
+    import json
+    from datetime import UTC, datetime
+
+    query_sha256 = hashlib.sha256((query or "").encode("utf-8")).hexdigest()
+    evidence_digests = [
+        {
+            "source_index": card.get("source_index"),
+            "filename": card.get("filename"),
+            "content_sha256_prefix": hashlib.sha256(
+                str(card.get("content", "")).encode("utf-8")
+            ).hexdigest()[:16],
+        }
+        for card in evidence_cards
+    ]
+    citation_indices = [
+        c.get("source_index")
+        for c in citations
+        if isinstance(c, dict) and c.get("source_index") is not None
+    ]
+    canonical = json.dumps(
+        {
+            "query_sha256": query_sha256,
+            "evidence": evidence_digests,
+            "citation_indices": citation_indices,
+            "model_used": model_used,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    receipt_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return {
+        "receipt_sha256": receipt_sha256,
+        "receipt_prefix": receipt_sha256[:16],
+        "query_sha256_prefix": query_sha256[:16],
+        "evidence_count": len(evidence_digests),
+        "citation_indices": citation_indices,
+        "model_used": model_used,
+        "generated_at_utc": datetime.now(UTC).isoformat(),
+    }

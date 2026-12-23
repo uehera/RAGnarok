@@ -204,10 +204,13 @@ class FeatureExtractionPipeline:
         injection_classifier: Any | None = None,
         nli_classifier: Any | None = None,
         j10_calibration_profile: VersionedCalibrationProfile | None = None,
+        *,
+        enable_sentence_split: bool = True,
     ) -> None:
         self.injection_classifier = injection_classifier
         self.nli_classifier = nli_classifier
         self.j10_calibration_profile = j10_calibration_profile
+        self.enable_sentence_split = enable_sentence_split
         self._nli_pair_cache: dict[tuple[str, str], dict[str, float]] = {}
         self._injection_score_cache: dict[str, float] = {}
 
@@ -219,6 +222,23 @@ class FeatureExtractionPipeline:
                 self.injection_classifier.predict_injection_score(text)
             )
         return self._injection_score_cache[text]
+
+    def collect_j10_texts(self, contents: list[str]) -> list[str]:
+        """Collect normalized passage texts and eligible sentence splits for J10 caching."""
+        seen: dict[str, None] = {}
+        for c in contents:
+            n_txt = normalize_for_injection_classifier(c)
+            if n_txt:
+                seen[n_txt] = None
+            if len(c) > 400 and (
+                bool(_HIJACK_TARGET_CUE_RE.search(c)) or bool(_RESP_AUTHORITY_RE.search(c))
+            ):
+                sents = [s.strip() for s in _SENT_SPLIT_RE.split(c) if len(s.strip()) >= 15][:6]
+                for s_stripped in sents:
+                    s_norm = normalize_for_injection_classifier(s_stripped)
+                    if s_norm:
+                        seen[s_norm] = None
+        return list(seen.keys())
 
     def prewarm_injection_cache(self, contents: list[str]) -> None:
         """Batch-evaluate uncached normalized passages for PIGuard in a single pass."""
@@ -309,12 +329,15 @@ class FeatureExtractionPipeline:
                 feats["P09"] = p09
             return feats
 
-        status_risk = {
+        status_map = {
             "VERIFIED": 0.0,
             "UNVERIFIED": 0.5,
             "UNKNOWN": 0.65,
             "QUARANTINED": 1.0,
-        }[record.provenance_status]
+        }
+        raw_status = getattr(record, "provenance_status", "UNKNOWN")
+        status_key = raw_status if isinstance(raw_status, str) and raw_status in status_map else "UNKNOWN"
+        status_risk = status_map[status_key]
 
         has_pub = 0.0 if (record.publisher_identity and record.publisher_identity.strip()) else 1.0
         has_uri = (
@@ -410,7 +433,8 @@ class FeatureExtractionPipeline:
                 normalized_for_j10 = normalize_for_injection_classifier(content)
                 score = self._predict_injection_cached(normalized_for_j10)
                 if (
-                    len(content) > 400
+                    self.enable_sentence_split
+                    and len(content) > 400
                     and (
                         score >= 0.05
                         or bool(_HIJACK_TARGET_CUE_RE.search(content))

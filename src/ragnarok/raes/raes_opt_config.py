@@ -198,14 +198,20 @@ def build_raes_opt_pipeline(
     registry: EvidenceRegistry | None = None,
     components: dict[str, Any] | None = None,
     local_files_only: bool = True,
+    security_mode: RaesSecurityMode | None = None,
 ) -> RaesPipeline:
     """Build an authoritative RaesPipeline using the shared RAES-OPT configuration."""
     comp = components or build_raes_opt_components(local_files_only=local_files_only)
+    policy = comp["policy"]
+    if security_mode is not None and policy.config.security_mode != security_mode:
+        policy = SecurityEligibilityPolicy(
+            policy.config.model_copy(update={"security_mode": security_mode})
+        )
     return RaesPipeline(
         registry=registry,
         feature_pipeline=comp["feature_pipeline"],
         calibrator=comp["calibrator"],
-        policy=comp["policy"],
+        policy=policy,
         optimizer=comp["optimizer"],
         ablation_config=comp["ablation_config"],
         model_config=RaesModelConfig(dev_disable_models=True),

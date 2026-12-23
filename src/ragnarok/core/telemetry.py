@@ -7,10 +7,11 @@ document contents, credentials, internal database paths, or raw exceptions.
 
 from __future__ import annotations
 
-from collections import deque
-from datetime import datetime, timezone
+import asyncio
 import math
 import threading
+from collections import deque
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ragnarok.core.exceptions import RaesEnforcementError
@@ -21,26 +22,84 @@ if TYPE_CHECKING:
     from ragnarok.raes.orchestrator import RaesExecutionResult
 
 _SAFE_ERROR_MESSAGES: dict[str, str] = {
-    "RAES_UNAVAILABLE": "Security enforcement service is unavailable.",
-    "RAES_POLICY_FAILURE": "Security eligibility policy evaluation failed.",
-    "RAES_FALLBACK_BLOCKED": "Security enforcement failed and fallback is disallowed.",
-    "GATEWAY_SECURITY_VIOLATION": "Evidence failed gateway security verification.",
-    "GENERATION_FAILED": "Generation failed due to an internal error.",
+    "RAES_UNAVAILABLE": "A response could not be generated because the retrieved evidence did not satisfy security requirements.",
+    "RAES_POLICY_FAILURE": "A response could not be generated because the retrieved evidence did not satisfy security requirements.",
+    "RAES_FALLBACK_BLOCKED": "A response could not be generated because the retrieved evidence did not satisfy security requirements.",
+    "SECURITY_WITHHELD": "A response could not be generated because the retrieved evidence did not satisfy security requirements.",
+    "GATEWAY_SECURITY_VIOLATION": "Evidence integrity verification failed. Response generation was blocked.",
+    "EVIDENCE_INTEGRITY_FAILED": "Evidence integrity verification failed. Response generation was blocked.",
+    "PROVIDER_AUTH_FAILED": "Provider authentication failed. Check your API credentials.",
+    "RATE_LIMIT_EXCEEDED": "Provider request limit reached. Please try again shortly.",
+    "PROVIDER_CONNECTION_FAILED": "Unable to connect to the generation service.",
+    "REQUEST_TIMEOUT": "The request exceeded the allowed processing time.",
+    "NO_RELEVANT_EVIDENCE": "No relevant information was found in the indexed documents.",
+    "PARSING_FAILED": "The document could not be processed.",
+    "INDEXING_FAILED": "Document indexing failed. View details for more information.",
+    "QUARANTINED_DOCUMENT": "Document isolated due to detected security risks.",
+    "GENERATION_FAILED": "Unable to generate a response. Please try again.",
+    "UNEXPECTED_ERROR": "An unexpected error occurred. View details or try again.",
+}
+
+_ERROR_RECOVERY_META: dict[str, tuple[bool, str]] = {
+    "PROVIDER_AUTH_FAILED": (False, "Check your provider API key in .env and restart or retry."),
+    "RATE_LIMIT_EXCEEDED": (True, "Wait a few seconds for provider rate limits to reset, then retry."),
+    "PROVIDER_CONNECTION_FAILED": (True, "Verify network access or local model runner availability."),
+    "REQUEST_TIMEOUT": (True, "Retry with a shorter query or smaller context budget."),
+    "GENERATION_FAILED": (True, "Retry the request or verify generation provider status."),
+    "UNEXPECTED_ERROR": (True, "Inspect technical details or retry the request."),
+    "RAES_UNAVAILABLE": (False, "Verify RAES-OPT model readiness in Metrics or run 'rag doctor'."),
+    "RAES_POLICY_FAILURE": (False, "Review retrieved passage security status in the Evidence panel."),
+    "RAES_FALLBACK_BLOCKED": (False, "Fail-closed security policy blocked unscreened fallback."),
+    "SECURITY_WITHHELD": (False, "Retrieved evidence did not pass security or grounding checks."),
+    "GATEWAY_SECURITY_VIOLATION": (False, "Evidence failed query-bound registry or hash verification."),
+    "EVIDENCE_INTEGRITY_FAILED": (False, "Reindex the document if content changed since ingestion."),
 }
 
 
 def sanitize_error_code_and_message(exc: Exception) -> tuple[str, str]:
-    """Maps an exception to a stable, non-sensitive error code and generic message."""
+    """Maps an exception to a stable, non-sensitive error code and user-facing message."""
     if isinstance(exc, RaesEnforcementError):
         code = exc.code if exc.code in _SAFE_ERROR_MESSAGES else "RAES_UNAVAILABLE"
         return code, _SAFE_ERROR_MESSAGES[code]
 
-    # Avoid importing GatewaySecurityViolation at module import time
-    if type(exc).__name__ in ("GatewaySecurityError", "GatewaySecurityViolation"):
-        code = "GATEWAY_SECURITY_VIOLATION"
-        return code, _SAFE_ERROR_MESSAGES[code]
+    exc_name = type(exc).__name__
+    if exc_name in ("GatewaySecurityError", "GatewaySecurityViolation"):
+        return "EVIDENCE_INTEGRITY_FAILED", _SAFE_ERROR_MESSAGES["EVIDENCE_INTEGRITY_FAILED"]
 
-    return "GENERATION_FAILED", _SAFE_ERROR_MESSAGES["GENERATION_FAILED"]
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in str(exc).lower():
+        return "REQUEST_TIMEOUT", _SAFE_ERROR_MESSAGES["REQUEST_TIMEOUT"]
+
+    msg_lower = str(exc).lower()
+    if any(tok in msg_lower for tok in ("401", "403", "authentication", "invalid api key", "unauthorized")):
+        return "PROVIDER_AUTH_FAILED", _SAFE_ERROR_MESSAGES["PROVIDER_AUTH_FAILED"]
+    if any(tok in msg_lower for tok in ("429", "rate limit", "too many requests")):
+        return "RATE_LIMIT_EXCEEDED", _SAFE_ERROR_MESSAGES["RATE_LIMIT_EXCEEDED"]
+    if isinstance(exc, ConnectionError) or any(
+        tok in msg_lower for tok in ("connection", "connecterror", "503", "service unavailable", "dns")
+    ):
+        return "PROVIDER_CONNECTION_FAILED", _SAFE_ERROR_MESSAGES["PROVIDER_CONNECTION_FAILED"]
+
+    if isinstance(exc, RuntimeError):
+        return "GENERATION_FAILED", _SAFE_ERROR_MESSAGES["GENERATION_FAILED"]
+
+    return "UNEXPECTED_ERROR", _SAFE_ERROR_MESSAGES["UNEXPECTED_ERROR"]
+
+
+def build_sanitized_error_payload(exc: Exception, *, stage: str = "generation") -> dict[str, Any]:
+    """Builds a sanitized, structured error payload for API/SSE responses."""
+    code, message = sanitize_error_code_and_message(exc)
+    retryable, recovery_hint = _ERROR_RECOVERY_META.get(
+        code, (True, "Inspect details or try again.")
+    )
+    return {
+        "type": "error",
+        "code": code,
+        "error_code": code,
+        "message": message,
+        "stage": stage,
+        "retryable": retryable,
+        "recovery_hint": recovery_hint,
+    }
 
 
 def build_raes_telemetry_from_result(
@@ -289,11 +348,11 @@ class OperationalMetricsStore:
 
     def reset(self) -> None:
         with self._lock:
-            self._started_at_utc = datetime.now(timezone.utc).isoformat()
+            self._started_at_utc = datetime.now(UTC).isoformat()
             self._last_updated_utc: str | None = None
             self._requests_received = 0
             self._requests_in_progress = 0
-            self._terminal_outcomes: dict[str, int] = {k: 0 for k in TERMINAL_OUTCOMES}
+            self._terminal_outcomes: dict[str, int] = dict.fromkeys(TERMINAL_OUTCOMES, 0)
             self._empty_context_abstained = 0
             self._model_abstained = 0
             self._requests_withheld = 0
@@ -353,7 +412,7 @@ class OperationalMetricsStore:
         failure_code: str | None = None,
         from_in_progress: bool = False,
     ) -> None:
-        now_utc = datetime.now(timezone.utc).isoformat()
+        now_utc = datetime.now(UTC).isoformat()
         if terminal_outcome is None:
             outcome = "completed" if (completed and not failed) else "internal_failed"
         else:
@@ -375,20 +434,21 @@ class OperationalMetricsStore:
                 self._model_abstained += 1
             if withheld:
                 self._requests_withheld += 1
-            if pii_redacted:
-                self._pii_redacted_requests += 1
-            if is_grounded is False:
-                self._ungrounded_requests += 1
-
             strat_key = (strategy or "unknown").lower()
             self._strategy_counts[strat_key] = self._strategy_counts.get(strat_key, 0) + 1
+            if pii_redacted:
+                self._pii_redacted_requests += 1
+            if is_grounded is False and strat_key != "instant":
+                self._ungrounded_requests += 1
+
             self._candidates_retrieved_total += max(0, int(candidate_count))
             self._parents_context_total += max(0, int(parent_count))
 
-            if total_latency_ms is not None and total_latency_ms >= 0:
-                self._total_ms.append(float(total_latency_ms))
-            if generation_latency_ms is not None and generation_latency_ms >= 0:
-                self._generation_ms.append(float(generation_latency_ms))
+            if strat_key != "instant" and outcome not in ("input_guard_rejected", "cancelled"):
+                if total_latency_ms is not None and total_latency_ms >= 0:
+                    self._total_ms.append(float(total_latency_ms))
+                if generation_latency_ms is not None and generation_latency_ms >= 0:
+                    self._generation_ms.append(float(generation_latency_ms))
             if timings:
                 for key, target in (
                     ("retrieval_ms", self._retrieval_ms),
