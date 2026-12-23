@@ -30,10 +30,44 @@ class BudgetResult(NamedTuple):
     total_tokens: int
 
 
+def _truncate_text_to_tokens(
+    text: str,
+    max_tokens: int,
+    token_counter: TokenCounterProtocol,
+) -> str:
+    """Trim text cleanly at a line or word boundary to fit within max_tokens."""
+    if max_tokens <= 0:
+        return ""
+    lines = text.splitlines()
+    kept: list[str] = []
+    for line in lines:
+        candidate = "\n".join([*kept, line]) if kept else line
+        if token_counter.count_tokens(candidate) <= max_tokens:
+            kept.append(line)
+        else:
+            break
+    if kept:
+        return "\n".join(kept)
+    words = text.split()
+    lo, hi = 0, len(words)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = " ".join(words[:mid])
+        if token_counter.count_tokens(cand) <= max_tokens:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
 def budget_parent_contexts(
     parents: list[ExpandedParentContext],
     max_tokens: int,
     token_counter: TokenCounterProtocol,
+    allow_backfill: bool = False,
+    truncate_oversize_first: bool = False,
 ) -> BudgetResult:
     """
     Pure procedural function that accumulates whole parent blocks in ranked order
@@ -66,6 +100,20 @@ def budget_parent_contexts(
             selected.append(parent)
             token_counts.append(cost)
             total_tokens += cost
+        elif truncate_oversize_first and len(selected) == 0 and max_tokens > 0:
+            trimmed = _truncate_text_to_tokens(parent.content, max_tokens, token_counter)
+            if trimmed:
+                parent.content = trimmed
+                trimmed_cost = token_counter.count_tokens(trimmed)
+                selected.append(parent)
+                token_counts.append(trimmed_cost)
+                total_tokens += trimmed_cost
+            else:
+                omitted.append(parent)
+            if not allow_backfill:
+                halted = True
+        elif allow_backfill:
+            omitted.append(parent)
         else:
             # Budget exceeded: Halt immediately to prevent slicing or cherry-picking
             logger.info(
@@ -106,8 +154,12 @@ class TokenBudgetEngine:
         max_tokens: int = 4000,
         token_counter: TokenCounterProtocol | None = None,
         model_name: str = "BAAI/bge-small-en-v1.5",
+        allow_backfill: bool = False,
+        truncate_oversize_first: bool = False,
     ) -> None:
         self.max_tokens = max_tokens
+        self.allow_backfill = allow_backfill
+        self.truncate_oversize_first = truncate_oversize_first
         self.token_counter = (
             token_counter
             if token_counter is not None
@@ -123,4 +175,6 @@ class TokenBudgetEngine:
             parents=parents,
             max_tokens=self.max_tokens,
             token_counter=self.token_counter,
+            allow_backfill=self.allow_backfill,
+            truncate_oversize_first=self.truncate_oversize_first,
         )

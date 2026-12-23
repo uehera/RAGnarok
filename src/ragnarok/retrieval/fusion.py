@@ -28,6 +28,8 @@ def reciprocal_rank_fusion(
     lexical_candidates: list[ChildResultCandidate],
     dense_candidates: list[ChildResultCandidate],
     k: int = 60,
+    lexical_weight: float = 1.0,
+    dense_weight: float = 1.0,
 ) -> list[ChildResultCandidate]:
     """
     Pure procedural function performing Reciprocal Rank Fusion (RRF) across two ranked candidate lists.
@@ -52,7 +54,7 @@ def reciprocal_rank_fusion(
     for rank_idx, candidate in enumerate(lexical_candidates, start=1):
         uid = candidate.chunk_id
         effective_bm25_rank = candidate.bm25_rank if candidate.bm25_rank is not None else rank_idx
-        lex_score_contrib = 1.0 / (k + effective_bm25_rank)
+        lex_score_contrib = lexical_weight / (k + effective_bm25_rank)
 
         rrf_scores[uid] = rrf_scores.get(uid, 0.0) + lex_score_contrib
 
@@ -82,7 +84,7 @@ def reciprocal_rank_fusion(
         effective_dense_rank = (
             candidate.dense_rank if candidate.dense_rank is not None else rank_idx
         )
-        dense_score_contrib = 1.0 / (k + effective_dense_rank)
+        dense_score_contrib = dense_weight / (k + effective_dense_rank)
 
         rrf_scores[uid] = rrf_scores.get(uid, 0.0) + dense_score_contrib
 
@@ -133,6 +135,27 @@ def reciprocal_rank_fusion(
     return fused_candidates
 
 
+_EXACT_TOKEN_QUERY_RE = None
+
+
+def infer_rrf_query_weights(query: str) -> tuple[float, float]:
+    """
+    Lightweight (<0.2ms) query-shape weighting for RRF:
+    - Exact identifiers (ports, codes, filenames, snake_case, quotes) -> boost lexical (1.25, 0.90)
+    - Conceptual / natural prose queries -> boost dense (0.90, 1.25)
+    """
+    import re
+
+    q = query or ""
+    has_exact = bool(
+        re.search(
+            r"(?:\.[a-zA-Z]{2,4}\b|\b\d{2,}\b|[a-z]+_[a-z]+|[A-Z]{2,}-\d+|['\"][^'\"]+['\"])",
+            q,
+        )
+    )
+    return (1.25, 0.90) if has_exact else (0.90, 1.25)
+
+
 class HybridFusionService:
     """
     Stateful service coordinating parallel dual retrieval (Lexical + Dense)
@@ -173,10 +196,13 @@ class HybridFusionService:
             lexical_results = future_lex.result()
             dense_results = future_dense.result()
 
+        lex_w, dense_w = infer_rrf_query_weights(query)
         fused = reciprocal_rank_fusion(
             lexical_candidates=lexical_results,
             dense_candidates=dense_results,
             k=self.config.k,
+            lexical_weight=lex_w,
+            dense_weight=dense_w,
         )
 
         return fused[:top_k]

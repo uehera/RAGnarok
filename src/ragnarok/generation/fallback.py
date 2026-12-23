@@ -9,10 +9,17 @@ Adheres strictly to dev/workspace/generation_citations.md and dev/arc/generation
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol, cast
 
 import structlog
+
+from ragnarok.generation.rate_limiter import (
+    ModelRateLimiter,
+    RateLimitQuotaExhaustedError,
+    get_shared_rate_limiter_from_config,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -104,6 +111,12 @@ async def _chain_first_token(
         yield token
 
 
+def _is_rate_limit_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return "ratelimit" in name or "429" in msg or "rate limit" in msg or "too many requests" in msg
+
+
 async def stream_with_fallback(
     models: list[str],
     messages: list[dict[str, str]],
@@ -112,6 +125,8 @@ async def stream_with_fallback(
     max_tokens: int = 1500,
     timeout_seconds: float = 15.0,
     on_fallback_notice: Callable[[str, str, Exception], None] | None = None,
+    rate_limiter: ModelRateLimiter | None = None,
+    retry_on_429: int = 1,
     **kwargs: Any,
 ) -> tuple[AsyncIterator[str], str, bool]:
     """
@@ -138,47 +153,62 @@ async def stream_with_fallback(
         raise ValueError("Model candidate list cannot be empty")
 
     errors: list[tuple[str, Exception]] = []
+    limiter = rate_limiter if rate_limiter is not None else get_shared_rate_limiter_from_config()
 
     for i, current_model in enumerate(models):
         fallback_triggered = i > 0
-        try:
-            logger.info("Dispatching generation request", model=current_model, attempt=i + 1)
-            raw_stream = client.stream_completion(
-                model=current_model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout_seconds=timeout_seconds,
-                **kwargs,
-            )
-
-            # Probe the first token to verify provider connectivity before committing
-            stream_iter = aiter(raw_stream)
+        attempts = 0
+        while True:
             try:
-                first_token = await anext(stream_iter)
-            except StopAsyncIteration:
-                # Provider responded immediately with zero tokens
-                return _empty_stream(), current_model, fallback_triggered
+                if limiter is not None:
+                    await limiter.acquire(current_model)
+                logger.info("Dispatching generation request", model=current_model, attempt=i + 1)
+                raw_stream = client.stream_completion(
+                    model=current_model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout_seconds=timeout_seconds,
+                    **kwargs,
+                )
 
-            return (
-                _chain_first_token(first_token, stream_iter),
-                current_model,
-                fallback_triggered,
-            )
+                # Probe the first token to verify provider connectivity before committing
+                stream_iter = aiter(raw_stream)
+                try:
+                    first_token = await anext(stream_iter)
+                except StopAsyncIteration:
+                    # Provider responded immediately with zero tokens
+                    return _empty_stream(), current_model, fallback_triggered
 
-        except Exception as exc:
-            errors.append((current_model, exc))
-            next_model = models[i + 1] if i + 1 < len(models) else None
+                return (
+                    _chain_first_token(first_token, stream_iter),
+                    current_model,
+                    fallback_triggered,
+                )
 
-            logger.warning(
-                "Generation model failed; evaluating fallback chain",
-                failed_model=current_model,
-                next_model=next_model,
-                error=str(exc),
-            )
+            except Exception as exc:
+                if (
+                    not isinstance(exc, RateLimitQuotaExhaustedError)
+                    and _is_rate_limit_error(exc)
+                    and attempts < retry_on_429
+                ):
+                    attempts += 1
+                    await asyncio.sleep(min(2.0 * attempts, 4.0))
+                    continue
 
-            if next_model and on_fallback_notice is not None:
-                on_fallback_notice(current_model, next_model, exc)
+                errors.append((current_model, exc))
+                next_model = models[i + 1] if i + 1 < len(models) else None
+
+                logger.warning(
+                    "Generation model failed; evaluating fallback chain",
+                    failed_model=current_model,
+                    next_model=next_model,
+                    error=str(exc),
+                )
+
+                if next_model and on_fallback_notice is not None:
+                    on_fallback_notice(current_model, next_model, exc)
+                break
 
     error_summary = "; ".join(f"{m}: {type(e).__name__}({e})" for m, e in errors)
     raise RuntimeError(f"All generation models in fallback chain failed: {error_summary}")

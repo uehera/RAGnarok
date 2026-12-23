@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,12 @@ _INDEX_CACHE: dict[tuple[str, str, int], Any] = {}
 _INDEX_CACHE_LOCK = threading.Lock()
 
 
+def clear_index_cache() -> None:
+    """Clear cached lexical and dense retrieval index instances."""
+    with _INDEX_CACHE_LOCK:
+        _INDEX_CACHE.clear()
+
+
 def _dir_signature(path: Path) -> int | None:
     try:
         root_mtime = path.stat().st_mtime_ns
@@ -58,7 +65,22 @@ def _dir_signature(path: Path) -> int | None:
         return None
 
 
-def _load_cached_lexical(path: Path, config: Any) -> LexicalIndex:
+def _load_cached_lexical(path: Path, config: Any, backend: str = "legacy") -> Any:
+    if backend == "tantivy_usearch":
+        from ragnarok.indexing.tantivy_lexical import TantivyLexicalIndex
+
+        sig = _dir_signature(path)
+        resolved = str(path.resolve())
+        key = ("tantivy", resolved, sig or 0)
+        with _INDEX_CACHE_LOCK:
+            idx = _INDEX_CACHE.get(key)
+            if idx is None:
+                for k in [k for k in _INDEX_CACHE if k[0] == "tantivy" and k[1] == resolved]:
+                    del _INDEX_CACHE[k]
+                idx = TantivyLexicalIndex.load(path)
+                _INDEX_CACHE[key] = idx
+            return idx
+
     sig = _dir_signature(path)
     if sig is None:
         return LexicalIndex.load(path, config=config)
@@ -74,7 +96,24 @@ def _load_cached_lexical(path: Path, config: Any) -> LexicalIndex:
         return idx
 
 
-def _load_cached_dense(path: Path, config: Any) -> DenseIndex:
+def _load_cached_dense(
+    path: Path, config: Any, backend: str = "legacy", dtype: str = "i8"
+) -> Any:
+    if backend == "tantivy_usearch":
+        from ragnarok.indexing.usearch_dense import USearchDenseIndex
+
+        sig = _dir_signature(path.parent)
+        resolved = str(path.resolve())
+        key = ("usearch", resolved, sig or 0)
+        with _INDEX_CACHE_LOCK:
+            idx = _INDEX_CACHE.get(key)
+            if idx is None:
+                for k in [k for k in _INDEX_CACHE if k[0] == "usearch" and k[1] == resolved]:
+                    del _INDEX_CACHE[k]
+                idx = USearchDenseIndex.load(path, config=config, dtype=dtype)  # type: ignore[arg-type]
+                _INDEX_CACHE[key] = idx
+            return idx
+
     sig = _dir_signature(path)
     if sig is None:
         return DenseIndex.load(path, config=config)
@@ -90,17 +129,18 @@ def _load_cached_dense(path: Path, config: Any) -> DenseIndex:
         return idx
 
 
-def extract_document_filter(
+def extract_document_filters(
     query: str,
     repo: RelationalRepository | None,
     all_docs: list[Any] | None = None,
-) -> str | None:
+) -> list[str]:
     """
-    Extracts a target document filter if the query explicitly references
-    a document filename or stem present in the repository.
+    Extracts all target document filenames explicitly referenced in the query.
+    Supports multi-document queries (e.g., comparing fileA.csv and fileB.json).
     """
     if not repo and all_docs is None:
-        return None
+        return []
+    matched: list[str] = []
     try:
         docs = (
             all_docs
@@ -110,14 +150,46 @@ def extract_document_filter(
         query_lower = query.lower()
         for doc in docs:
             fn = doc.filename.lower()
-            if fn in query_lower:
-                return doc.filename
             stem = fn.rsplit(".", 1)[0]
-            if len(stem) > 4 and stem in query_lower:
-                return doc.filename
+            if fn in query_lower or (len(stem) > 4 and stem in query_lower):
+                if doc.filename not in matched:
+                    matched.append(doc.filename)
     except Exception as exc:
-        logger.debug("Failed to extract doc_filter from query", error=str(exc))
-    return None
+        logger.debug("Failed to extract doc_filters from query", error=str(exc))
+    return matched
+
+
+def extract_document_filter(
+    query: str,
+    repo: RelationalRepository | None,
+    all_docs: list[Any] | None = None,
+) -> str | None:
+    """Backward-compatible single-document filter extractor."""
+    matches = extract_document_filters(query, repo, all_docs=all_docs)
+    return matches[0] if matches else None
+
+
+def _apply_per_doc_diversity(
+    candidates: list[ChildResultCandidate],
+    max_per_doc: int,
+    top_k: int,
+) -> list[ChildResultCandidate]:
+    """Ensure diverse multi-document representation while backfilling up to top_k."""
+    if not candidates or max_per_doc <= 0:
+        return candidates[:top_k]
+    selected: list[ChildResultCandidate] = []
+    overflow: list[ChildResultCandidate] = []
+    counts: dict[Any, int] = {}
+    for cand in candidates:
+        cnt = counts.get(cand.document_id, 0)
+        if cnt < max_per_doc:
+            selected.append(cand)
+            counts[cand.document_id] = cnt + 1
+        else:
+            overflow.append(cand)
+    if len(selected) < top_k and overflow:
+        selected.extend(overflow[: top_k - len(selected)])
+    return selected[:top_k]
 
 
 def retrieve_and_assemble_context(
@@ -126,8 +198,9 @@ def retrieve_and_assemble_context(
     strategy: str = "hybrid",
     rerank: bool = True,
     budget: int = 0,
-    doc_filter: str | None = None,
+    doc_filter: str | list[str] | None = None,
     multi_hop: bool | None = None,
+    status_callback: Callable[[str], None] | None = None,
 ) -> tuple[AssembledContextPayload, list[ChildResultCandidate], dict[str, float]]:
     """
     Executes end-to-end retrieval, reranking, parent expansion, and budgeting:
@@ -199,13 +272,19 @@ def retrieve_and_assemble_context(
 
     # 1. Retrieval Stage
     start_retrieval = time.perf_counter()
+    if status_callback is not None:
+        try:
+            status_callback("Searching indexes (BM25 + Vector)...")
+        except Exception:
+            pass
 
     cached_docs: list[Any] | None = None
     if doc_filter is None and repo:
         cached_docs = repo.list_all_documents() if hasattr(repo, "list_all_documents") else []
-        doc_filter = extract_document_filter(query, repo, all_docs=cached_docs)
-        if doc_filter:
-            logger.info("Auto-detected target document filter from query", doc_filter=doc_filter)
+        detected_filters = extract_document_filters(query, repo, all_docs=cached_docs)
+        if detected_filters:
+            doc_filter = detected_filters if len(detected_filters) > 1 else detected_filters[0]
+            logger.info("Auto-detected target document filter(s) from query", doc_filter=doc_filter)
 
     bm25_path = Path(resolve_repo_path("data/indexes/bm25"))
     dense_path = Path(resolve_repo_path("data/indexes/dense"))
@@ -214,23 +293,51 @@ def retrieve_and_assemble_context(
     top_n = config.reranking.top_n if rerank else config.reranking.top_k
     search_k = max(top_n * 5, 100) if doc_filter else top_n
 
-    has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
-    has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
+    backend = "legacy" if config.raes.enabled else config.indexing.backend
+    if backend == "tantivy_usearch":
+        tantivy_path = Path(resolve_repo_path(config.indexing.tantivy_dir))
+        usearch_file = Path(resolve_repo_path(config.indexing.usearch_path))
+        has_tantivy = (tantivy_path / "meta.json").exists()
+        has_usearch = usearch_file.exists() and usearch_file.with_suffix(".keymap.json").exists()
+        if not has_tantivy and not has_usearch and bm25_path.exists() and dense_path.exists():
+            # Fallback to legacy BM25s + TurboVec when only legacy artifacts are present (e.g. research/test fixtures)
+            backend = "legacy"
+            tantivy_path = bm25_path
+            usearch_file = dense_path
+            has_bm25 = any(f.name != ".gitkeep" for f in bm25_path.iterdir())
+            has_dense = any(f.name != ".gitkeep" for f in dense_path.iterdir())
+        else:
+            has_bm25 = has_tantivy
+            has_dense = has_usearch
+    else:
+        tantivy_path = bm25_path
+        usearch_file = dense_path
+        has_bm25 = bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir())
+        has_dense = dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir())
 
     lex_searcher: LexicalSearcher | None = None
     if has_bm25:
         try:
-            lex_idx = _load_cached_lexical(bm25_path, config=config.lexical_retrieval)
+            lex_idx = _load_cached_lexical(
+                tantivy_path if backend == "tantivy_usearch" else bm25_path,
+                config=config.lexical_retrieval,
+                backend=backend,
+            )
             lex_searcher = LexicalSearcher(
                 index=lex_idx, repository=repo, config=config.lexical_retrieval
             )
         except Exception as exc:
-            logger.warning("Failed to load BM25 index for retrieval", error=str(exc))
+            logger.warning("Failed to load lexical index for retrieval", error=str(exc))
 
     dense_searcher: DenseSearcher | None = None
     if has_dense:
         try:
-            dense_idx = _load_cached_dense(dense_path, config=config.dense_retrieval)
+            dense_idx = _load_cached_dense(
+                usearch_file if backend == "tantivy_usearch" else dense_path,
+                config=config.dense_retrieval,
+                backend=backend,
+                dtype=config.indexing.usearch_dtype,
+            )
             dense_searcher = DenseSearcher(
                 index=dense_idx, repository=repo, config=config.dense_retrieval
             )
@@ -278,9 +385,13 @@ def retrieve_and_assemble_context(
 
     timings["retrieval_ms"] = (time.perf_counter() - start_retrieval) * 1000.0
 
-    # Filter candidates by document scope if active
-    if doc_filter and repo:
-        doc_pattern = doc_filter.strip().lower()
+    # Filter candidates by document scope if active (supports single str or list[str])
+    filter_patterns: list[str] = (
+        [p.strip().lower() for p in doc_filter if p and p.strip()]
+        if isinstance(doc_filter, list)
+        else ([doc_filter.strip().lower()] if isinstance(doc_filter, str) and doc_filter.strip() else [])
+    )
+    if filter_patterns and repo:
         all_docs = (
             cached_docs
             if cached_docs is not None
@@ -289,24 +400,27 @@ def retrieve_and_assemble_context(
         matching_doc_ids = {
             d.document_id
             for d in all_docs
-            if doc_pattern in d.filename.lower() or d.filename.lower() in doc_pattern
+            if any(pat in d.filename.lower() or d.filename.lower() in pat for pat in filter_patterns)
         }
         if matching_doc_ids:
             candidates = [c for c in candidates if c.document_id in matching_doc_ids]
         else:
             # Fallback exact lookup
-            exact_doc = repo.get_document_by_filename(doc_filter)
-            if exact_doc:
-                matching_doc_ids = {exact_doc.document_id}
-                candidates = [c for c in candidates if c.document_id == exact_doc.document_id]
-            else:
-                candidates = []
+            exact_ids = set()
+            for pat in filter_patterns:
+                exact_doc = repo.get_document_by_filename(pat)
+                if exact_doc:
+                    exact_ids.add(exact_doc.document_id)
+            matching_doc_ids = exact_ids
+            candidates = [c for c in candidates if c.document_id in matching_doc_ids] if matching_doc_ids else []
 
-        # Fallback: if post-RRF filtering returned fewer than top_k chunks for a targeted doc,
-        # pull child chunks directly from matching_doc_ids so target-doc queries never miss.
-        if matching_doc_ids and len(candidates) < config.reranking.top_k and hasattr(repo, "get_child_chunks"):
+        # Ensure every targeted document has at least one candidate chunk represented
+        if matching_doc_ids and hasattr(repo, "get_child_chunks"):
+            present_doc_ids = {c.document_id for c in candidates}
             seen_ids = {c.chunk_id for c in candidates}
-            for target_doc_id in matching_doc_ids:
+            missing_doc_ids = [did for did in matching_doc_ids if did not in present_doc_ids]
+            target_fill_ids = list(matching_doc_ids) if len(candidates) < config.reranking.top_k else missing_doc_ids
+            for target_doc_id in target_fill_ids:
                 for ch in repo.get_child_chunks(target_doc_id):
                     if ch.chunk_id not in seen_ids:
                         seen_ids.add(ch.chunk_id)
@@ -320,11 +434,18 @@ def retrieve_and_assemble_context(
                                 fusion_rank=len(candidates) + 1,
                             )
                         )
+                        if len(candidates) >= top_n and target_doc_id in missing_doc_ids:
+                            break
         candidates = candidates[:top_n]
 
     # 2. Cross-Encoder Reranking Stage
     start_rerank = time.perf_counter()
     if rerank and candidates and config.reranking.enabled:
+        if status_callback is not None:
+            try:
+                status_callback("Reranking candidates...")
+            except Exception:
+                pass
         try:
             reranker_cls = (
                 FlashRankCrossEncoder
@@ -345,6 +466,19 @@ def retrieve_and_assemble_context(
     else:
         candidates = candidates[: config.reranking.top_k]
 
+    if len(filter_patterns) != 1:
+        candidates = _apply_per_doc_diversity(
+            candidates,
+            max_per_doc=max(2, config.hybrid_retrieval.multi_hop_max_per_doc),
+            top_k=config.reranking.top_k,
+        )
+
+    ctx_target_doc: str | None = (
+        doc_filter
+        if isinstance(doc_filter, str)
+        else (doc_filter[0] if isinstance(doc_filter, list) and len(doc_filter) == 1 else None)
+    )
+
     timings["rerank_ms"] = (time.perf_counter() - start_rerank) * 1000.0
 
     # 3. Parent Context Expansion & Budgeting Stage
@@ -357,9 +491,15 @@ def retrieve_and_assemble_context(
         parent_lookup=repo,
         config=ctx_config,
         guardrails_config=config.guardrails,
+        optimize_context=not config.raes.enabled,
     )
 
     if config.raes.enabled and candidates and repo is not None:
+        if status_callback is not None:
+            try:
+                status_callback("RAES-OPT screening & evidence authorization...")
+            except Exception:
+                pass
         try:
             from ragnarok.evidence import EvidenceRegistry
             from ragnarok.raes.raes_opt_config import (
@@ -367,7 +507,7 @@ def retrieve_and_assemble_context(
                 get_shared_raes_opt_components,
             )
 
-            expanded_parents = ctx_service.expander.expand(candidates, target_doc=doc_filter)
+            expanded_parents = ctx_service.expander.expand(candidates, target_doc=ctx_target_doc)
             screening_result = None
             if ctx_service.context_guard is not None:
                 expanded_parents, screening_result = ctx_service.context_guard.screen_parents(
@@ -378,7 +518,42 @@ def retrieve_and_assemble_context(
             registry.ensure_schema()
 
             comp = get_shared_raes_opt_components(local_files_only=True)
-            raes = build_raes_opt_pipeline(registry=registry, components=comp)
+            from ragnarok.core.config import RaesSecurityMode
+
+            if (
+                os.environ.get("RAGNAROK_FORBID_PROD_DB") != "1"
+                and (
+                    getattr(config.raes, "cra_backend", "local") == "online_llm"
+                    or not getattr(config.raes, "ira_sentence_split", True)
+                )
+                and config.raes.security_mode == RaesSecurityMode.NORMAL
+            ):
+                from ragnarok.features.extractors import FeatureExtractionPipeline
+                from ragnarok.guardrails.online_nli import OnlineLLMNLIClassifier
+
+                base_fp = comp["feature_pipeline"]
+                nli_clf = (
+                    OnlineLLMNLIClassifier(
+                        model_name=config.generation.model,
+                        timeout_seconds=config.generation.timeout_seconds,
+                    )
+                    if getattr(config.raes, "cra_backend", "local") == "online_llm"
+                    else base_fp.nli_classifier
+                )
+                interactive_fp = FeatureExtractionPipeline(
+                    injection_classifier=base_fp.injection_classifier,
+                    nli_classifier=nli_clf,
+                    j10_calibration_profile=base_fp.j10_calibration_profile,
+                    enable_sentence_split=bool(getattr(config.raes, "ira_sentence_split", True)),
+                )
+                interactive_fp._injection_score_cache = base_fp._injection_score_cache
+                comp = {**comp, "feature_pipeline": interactive_fp}
+
+            raes = build_raes_opt_pipeline(
+                registry=registry,
+                components=comp,
+                security_mode=config.raes.security_mode,
+            )
             raes_res = raes.run(
                 query=query,
                 expanded_parents=expanded_parents,
@@ -423,7 +598,7 @@ def retrieve_and_assemble_context(
                 "RAES pipeline failed; executing explicit unverified fallback",
                 error_type=type(raes_exc).__name__,
             )
-            payload = ctx_service.build_context(candidates, target_doc=doc_filter)
+            payload = ctx_service.build_context(candidates, target_doc=ctx_target_doc)
             payload.gateway_bundle = None
             payload.raes_telemetry = build_fallback_telemetry(
                 config,
@@ -434,9 +609,128 @@ def retrieve_and_assemble_context(
 
     from ragnarok.core.telemetry import build_non_raes_telemetry
 
-    payload = ctx_service.build_context(candidates, target_doc=doc_filter)
+    payload = ctx_service.build_context(candidates, target_doc=ctx_target_doc)
     payload.gateway_bundle = None
     payload.raes_telemetry = None if config.raes.enabled else build_non_raes_telemetry(config)
     timings["context_ms"] = (time.perf_counter() - start_ctx) * 1000.0
 
     return payload, candidates, timings
+
+
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_STATE: dict[str, Any] = {
+    "started": False,
+    "completed": False,
+    "in_progress": False,
+    "elapsed_ms": None,
+}
+
+
+def get_warmup_status() -> dict[str, Any]:
+    """Return a snapshot of the background model warmup status."""
+    with _WARMUP_LOCK:
+        return dict(_WARMUP_STATE)
+
+
+def warmup_runtime_models(
+    config: AppConfig | None = None,
+    *,
+    include_raes: bool = True,
+) -> dict[str, Any]:
+    """Eagerly warm local retrieval, reranking, index, and RAES-OPT models in memory."""
+    from ragnarok.core.config import load_config
+    from ragnarok.indexing.dense import FastEmbedEmbedder
+
+    t0 = time.perf_counter()
+    cfg = config if config is not None else load_config()
+    warmed: dict[str, bool] = {
+        "embedder": False,
+        "reranker": False,
+        "bm25_index": False,
+        "dense_index": False,
+        "raes_opt": False,
+    }
+
+    try:
+        FastEmbedEmbedder(model_name=cfg.dense_retrieval.model).embed_texts(["warmup"])
+        warmed["embedder"] = True
+    except Exception:
+        pass
+
+    if cfg.reranking.enabled:
+        try:
+            reranker_cls = (
+                FlashRankCrossEncoder
+                if SentenceTransformerCrossEncoder is FlashRankCrossEncoder
+                else SentenceTransformerCrossEncoder
+            )
+            reranker_cls(model_name=cfg.reranking.model).predict([("warmup", "warmup")])
+            warmed["reranker"] = True
+        except Exception:
+            pass
+
+    bm25_path = Path(resolve_repo_path("data/indexes/bm25"))
+    if bm25_path.exists() and any(f.name != ".gitkeep" for f in bm25_path.iterdir()):
+        try:
+            _load_cached_lexical(bm25_path, config=cfg.lexical_retrieval)
+            warmed["bm25_index"] = True
+        except Exception:
+            pass
+
+    dense_path = Path(resolve_repo_path("data/indexes/dense"))
+    if dense_path.exists() and any(f.name != ".gitkeep" for f in dense_path.iterdir()):
+        try:
+            _load_cached_dense(dense_path, config=cfg.dense_retrieval)
+            warmed["dense_index"] = True
+        except Exception:
+            pass
+
+    if include_raes and cfg.raes.enabled:
+        try:
+            from ragnarok.raes.raes_opt_config import get_shared_raes_opt_components
+
+            comp = get_shared_raes_opt_components(local_files_only=True)
+            fp = comp.get("feature_pipeline")
+            ira = getattr(fp, "injection_classifier", None)
+            if ira is not None and hasattr(ira, "predict_injection_score"):
+                ira.predict_injection_score("warmup")
+            if getattr(cfg.raes, "cra_backend", "local") != "online_llm":
+                nli = getattr(fp, "nli_classifier", None)
+                if nli is not None and hasattr(nli, "predict_grounding_batch"):
+                    nli.predict_grounding_batch([("warmup context", "warmup claim")])
+            warmed["raes_opt"] = True
+        except Exception:
+            pass
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    with _WARMUP_LOCK:
+        _WARMUP_STATE["completed"] = True
+        _WARMUP_STATE["in_progress"] = False
+        _WARMUP_STATE["elapsed_ms"] = elapsed_ms
+    return {"elapsed_ms": elapsed_ms, "warmed": warmed}
+
+
+def start_background_warmup(
+    config: AppConfig | None = None,
+    *,
+    include_raes: bool = True,
+) -> threading.Thread | None:
+    """Start non-blocking daemon warmup once per process unless forbidden by test env."""
+    if os.environ.get("RAGNAROK_FORBID_PROD_DB") == "1":
+        return None
+    with _WARMUP_LOCK:
+        if _WARMUP_STATE["started"]:
+            return None
+        _WARMUP_STATE["started"] = True
+        _WARMUP_STATE["in_progress"] = True
+
+    def _run() -> None:
+        try:
+            warmup_runtime_models(config=config, include_raes=include_raes)
+        except Exception:
+            with _WARMUP_LOCK:
+                _WARMUP_STATE["in_progress"] = False
+
+    thread = threading.Thread(target=_run, daemon=True, name="ragnarok-model-warmup")
+    thread.start()
+    return thread

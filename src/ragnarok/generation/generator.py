@@ -64,11 +64,19 @@ class AnswerGenerator:
 
     def _build_model_list(self) -> list[str]:
         """Constructs the prioritized model list including fallback candidates."""
+        import os
+
         models = [self.config.model]
         if self.config.fallbacks.enabled:
             for fallback_model in self.config.fallbacks.models:
                 if fallback_model not in models:
                     models.append(fallback_model)
+            if os.environ.get("OLLAMA_BASE_URL"):
+                ollama_model = os.environ.get(
+                    "RAGNAROK_OLLAMA_FALLBACK_MODEL", "ollama_chat/llama3.2"
+                )
+                if ollama_model not in models:
+                    models.append(ollama_model)
         return models
 
     async def generate(

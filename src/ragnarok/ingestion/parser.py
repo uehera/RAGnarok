@@ -30,6 +30,146 @@ class ParserEngineProtocol(Protocol):
         ...
 
 
+_CODE_LANG_MAP: dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".ts": "typescript",
+    ".sql": "sql",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".sh": "bash",
+}
+
+
+def _rows_to_markdown_table(rows: list[list[str]]) -> str:
+    if not rows:
+        return ""
+    width = max(len(r) for r in rows)
+    norm = [r + [""] * (width - len(r)) for r in rows]
+    header = "| " + " | ".join(c.replace("|", "\\|").strip() for c in norm[0]) + " |"
+    sep = "| " + " | ".join("---" for _ in range(width)) + " |"
+    body = [
+        "| " + " | ".join(c.replace("|", "\\|").replace("\n", " ").strip() for c in row) + " |"
+        for row in norm[1:]
+    ]
+    return "\n".join([header, sep, *body])
+
+
+def _parse_csv_to_markdown(file_path: Path, delimiter: str, max_rows: int = 5000) -> str:
+    import csv
+
+    with file_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.reader(f, delimiter=delimiter)
+        rows = []
+        for idx, row in enumerate(reader):
+            if idx >= max_rows:
+                break
+            if any(cell.strip() for cell in row):
+                rows.append(row)
+    if not rows:
+        return ""
+    return f"# {file_path.name}\n\n{_rows_to_markdown_table(rows)}"
+
+
+def _parse_json_to_markdown(file_path: Path) -> str:
+    import json
+
+    raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return ""
+    if file_path.suffix.lower() == ".jsonl":
+        records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        pretty = json.dumps(records, indent=2, ensure_ascii=False)
+    else:
+        data = json.loads(raw)
+        pretty = json.dumps(data, indent=2, ensure_ascii=False)
+    return f"# {file_path.name}\n\n```json\n{pretty}\n```"
+
+
+def _parse_html_to_markdown(file_path: Path) -> str:
+    from html.parser import HTMLParser
+
+    class _HTMLToMarkdown(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._skip_depth = 0
+            self._parts: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            if t in ("script", "style", "noscript", "nav", "footer"):
+                self._skip_depth += 1
+                return
+            if self._skip_depth:
+                return
+            if t in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                self._parts.append(f"\n\n{'#' * int(t[1])} ")
+            elif t == "li":
+                self._parts.append("\n- ")
+            elif t in ("p", "div", "section", "br", "tr"):
+                self._parts.append("\n")
+            elif t == "pre":
+                self._parts.append("\n```\n")
+
+        def handle_endtag(self, tag: str) -> None:
+            t = tag.lower()
+            if t in ("script", "style", "noscript", "nav", "footer") and self._skip_depth > 0:
+                self._skip_depth -= 1
+                return
+            if self._skip_depth:
+                return
+            if t in ("h1", "h2", "h3", "h4", "h5", "h6", "p"):
+                self._parts.append("\n")
+            elif t == "pre":
+                self._parts.append("\n```\n")
+            elif t in ("td", "th"):
+                self._parts.append(" | ")
+
+        def handle_data(self, data: str) -> None:
+            if not self._skip_depth and data.strip():
+                self._parts.append(data.strip() + " ")
+
+    parser = _HTMLToMarkdown()
+    parser.feed(file_path.read_text(encoding="utf-8", errors="replace"))
+    text = "".join(parser._parts).strip()
+    return f"# {file_path.name}\n\n{text}" if text else ""
+
+
+def _parse_docx_to_markdown(file_path: Path, max_uncompressed_bytes: int) -> str:
+    import zipfile
+    import docx
+
+    with zipfile.ZipFile(file_path, "r") as zf:
+        total_uncompressed = sum(info.file_size for info in zf.infolist())
+        if total_uncompressed > max_uncompressed_bytes:
+            raise ValueError(
+                f"DOCX '{file_path.name}' uncompressed size ({total_uncompressed} bytes) exceeds limit."
+            )
+
+    doc = docx.Document(str(file_path))
+    blocks: list[str] = []
+    for para in doc.paragraphs:
+        txt = para.text.strip()
+        if not txt:
+            continue
+        style_name = (para.style.name or "").lower() if para.style else ""
+        if style_name.startswith("heading 1"):
+            blocks.append(f"# {txt}")
+        elif style_name.startswith("heading 2"):
+            blocks.append(f"## {txt}")
+        elif style_name.startswith("heading 3"):
+            blocks.append(f"### {txt}")
+        else:
+            blocks.append(txt)
+    for table in doc.tables:
+        rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+        md_tbl = _rows_to_markdown_table(rows)
+        if md_tbl:
+            blocks.append(md_tbl)
+    return "\n\n".join(blocks)
+
+
 class PyMuPDFParserEngine:
     """
     Lightweight document parsing engine using PyMuPDF (pymupdf4llm) and direct file reads.
@@ -37,15 +177,53 @@ class PyMuPDFParserEngine:
     and directly reads UTF-8 content from Markdown and plain text files.
     """
 
+    def __init__(
+        self,
+        max_file_bytes: int = 50 * 1024 * 1024,
+        max_pdf_pages: int = 500,
+    ) -> None:
+        self.max_file_bytes = max_file_bytes
+        self.max_pdf_pages = max_pdf_pages
+
     def parse_to_markdown(self, file_path: Path) -> str:
         """Converts file into normalized Markdown."""
+        file_size = file_path.stat().st_size
+        if file_size > self.max_file_bytes:
+            raise ValueError(
+                f"File '{file_path.name}' ({file_size} bytes) exceeds parser limit of {self.max_file_bytes} bytes."
+            )
+
         suffix = file_path.suffix.lower()
         # Direct pass-through for Markdown and Plaintext files with zero parser overhead
         if suffix in (".md", ".txt"):
             return file_path.read_text(encoding="utf-8")
 
+        if suffix in (".csv", ".tsv"):
+            return _parse_csv_to_markdown(file_path, delimiter="\t" if suffix == ".tsv" else ",")
+
+        if suffix in (".json", ".jsonl"):
+            return _parse_json_to_markdown(file_path)
+
+        if suffix in (".html", ".htm"):
+            return _parse_html_to_markdown(file_path)
+
+        if suffix in _CODE_LANG_MAP:
+            lang = _CODE_LANG_MAP[suffix]
+            code_body = file_path.read_text(encoding="utf-8", errors="replace")
+            return f"# {file_path.name}\n\n```{lang}\n{code_body}\n```"
+
+        if suffix == ".docx":
+            return _parse_docx_to_markdown(file_path, max_uncompressed_bytes=self.max_file_bytes)
+
         if suffix == ".pdf":
+            import fitz
             import pymupdf4llm
+
+            with fitz.open(str(file_path)) as doc:
+                if doc.page_count > self.max_pdf_pages:
+                    raise ValueError(
+                        f"PDF '{file_path.name}' ({doc.page_count} pages) exceeds page limit of {self.max_pdf_pages}."
+                    )
 
             # Fast digital PDF extraction without CPU-heavy OCR
             try:

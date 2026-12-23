@@ -46,6 +46,13 @@ class IngestionPipeline:
     ) -> None:
         self.repository = repository
         self.config = config
+        try:
+            from ragnarok.evidence import EvidenceRegistry
+
+            if getattr(repository, "pool", None) is not None:
+                EvidenceRegistry(repository.pool).ensure_schema()
+        except Exception:
+            pass
         self.staging_service = (
             staging_service
             if staging_service is not None
