@@ -3,8 +3,11 @@
 **A local-first, security-hardened Retrieval-Augmented Generation (RAG) engine built for fast CPU execution, verifiable citations, and multi-layered adversarial defense.**
 
 [![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![Release](https://img.shields.io/badge/release-v1.1.opt-0F766E)](notes/CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.1--opt-0F766E)](notes/CHANGELOG.md)
 [![Storage](https://img.shields.io/badge/storage-DuckDB%20%2B%20Tantivy%20%2B%20USearch%20INT8-1D4ED8)](notes/system/storage_index.md)
+[![Embeddings](https://img.shields.io/badge/embeddings-FastEmbed-4F46E5)](notes/system/tech_stack.md)
+[![Reranker](https://img.shields.io/badge/reranker-FlashRank%20ONNX-7C3AED)](notes/system/retrieval.md)
+[![Frontend](https://img.shields.io/badge/frontend-HTML%20%2B%20CSS%20%2B%20JS-EA580C)](notes/system/tech_stack.md)
 [![Security](https://img.shields.io/badge/security-4--Way%20Guardrails-B91C1C)](notes/system/guardrails.md)
 [![License](https://img.shields.io/badge/license-MIT-334155)](LICENSE)
 
