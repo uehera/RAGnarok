@@ -35,11 +35,16 @@ dependencies = [
     "uvicorn>=0.54.0",
     "python-multipart>=0.0.34",
     "groq>=1.7.0",
+    "usearch>=2.26.0",
+    "tantivy>=0.27.0",
 ]
 
 [project.scripts]
 rag = "ragnarok.cli.main:app"
 ragnarok = "ragnarok.cli.main:app"
+rag-chat = "ragnarok.cli.main:chat_command"
+rag-ui = "ragnarok.cli.main:ui_command"
+rag-dev = "ragnarok.cli.main:dev_command"
 
 [build-system]
 requires = ["uv_build>=0.12.18,<0.13.0"]

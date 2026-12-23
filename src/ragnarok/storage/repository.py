@@ -33,6 +33,36 @@ _PARENT_CACHE: OrderedDict[tuple[str, UUID], ParentChunk] = OrderedDict()
 _MAX_PARENT_CACHE_SIZE = 4096
 
 
+def compute_vector_key(chunk_id: UUID) -> int:
+    """Return a deterministic 63-bit integer key for USearch from chunk_id."""
+    return int.from_bytes(chunk_id.bytes[:8], "big") & ((1 << 63) - 1)
+
+
+def ensure_duckdb_indexing_columns(pool: DatabasePool) -> None:
+    """Idempotently add vector_key and index_status columns on existing DuckDB files."""
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        )
+        tables = {row[0] for row in cur.fetchall()}
+        if "documents" in tables:
+            cur.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS index_status TEXT DEFAULT 'pending'")
+        if "chunks" in tables:
+            cur.execute("ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vector_key UBIGINT")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_chunks_vector_key ON chunks(vector_key)")
+            cur.execute("SELECT chunk_id FROM chunks WHERE vector_key IS NULL")
+            missing_rows = cur.fetchall()
+            if missing_rows:
+                cur.executemany(
+                    "UPDATE chunks SET vector_key = ? WHERE chunk_id = ?",
+                    [(compute_vector_key(r[0]), r[0]) for r in missing_rows],
+                )
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
+        cur.execute("INSERT OR IGNORE INTO schema_migrations (version) VALUES (1)")
+
+
 class RelationalRepository:
     """
     Data access layer for DuckDB metadata store.
@@ -435,14 +465,17 @@ class RelationalRepository:
             job_id: Optional processing job ID to update to 'chunking' stage upon commit.
             simulate_failure_at_chunk: Optional index to simulate an error for chaos testing.
         """
+        from ragnarok.evidence.registry import compute_normalized_passage_hash
+
         with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             if parent_chunks:
                 cur.executemany(
                     """
                     INSERT INTO parent_chunks (
-                        parent_chunk_id, document_id, content, parent_index, heading_path
+                        parent_chunk_id, document_id, content, parent_index, heading_path,
+                        token_count, normalized_passage_hash, content_kind
                     )
-                    VALUES (%s, %s, %s, %s, %s);
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
                     """,
                     [
                         (
@@ -451,6 +484,9 @@ class RelationalRepository:
                             parent.content,
                             parent.parent_index,
                             parent.heading_path,
+                            max(1, len(parent.content.split())),
+                            compute_normalized_passage_hash(parent.content),
+                            "code" if "```" in parent.content else "prose",
                         )
                         for parent in parent_chunks
                     ],
@@ -461,9 +497,10 @@ class RelationalRepository:
                     cur.executemany(
                         """
                         INSERT INTO chunks (
-                            chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
+                            chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path,
+                            token_count, vector_key
                         )
-                        VALUES (%s, %s, %s, %s, %s, %s);
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
                         """,
                         [
                             (
@@ -473,6 +510,8 @@ class RelationalRepository:
                                 child.content,
                                 child.chunk_index,
                                 child.heading_path,
+                                max(1, len(child.content.split())),
+                                compute_vector_key(child.chunk_id),
                             )
                             for child in child_chunks
                         ],
@@ -487,9 +526,10 @@ class RelationalRepository:
                         cur.execute(
                             """
                             INSERT INTO chunks (
-                                chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
+                                chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path,
+                                token_count, vector_key
                             )
-                            VALUES (%s, %s, %s, %s, %s, %s);
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
                             """,
                             (
                                 child.chunk_id,
@@ -498,6 +538,8 @@ class RelationalRepository:
                                 child.content,
                                 child.chunk_index,
                                 child.heading_path,
+                                max(1, len(child.content.split())),
+                                compute_vector_key(child.chunk_id),
                             ),
                         )
 
@@ -589,6 +631,55 @@ class RelationalRepository:
                 )
                 for row in rows
             ]
+
+    def get_document_index_keys(self, document_id: UUID) -> tuple[list[int], list[UUID]]:
+        """Return (vector_keys, chunk_ids) for a document prior to cascading deletion."""
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT vector_key, chunk_id FROM chunks WHERE document_id = %s;",
+                (document_id,),
+            )
+            rows = cur.fetchall()
+            vector_keys = [
+                int(r[0]) if r[0] is not None else compute_vector_key(r[1])
+                for r in rows
+            ]
+            chunk_ids = [r[1] for r in rows]
+            return vector_keys, chunk_ids
+
+    def update_document_index_status(self, document_id: UUID, index_status: str) -> None:
+        """Update incremental indexing sync status for a document."""
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE documents SET index_status = %s, updated_at = CURRENT_TIMESTAMP WHERE document_id = %s;",
+                (index_status, document_id),
+            )
+
+    def get_child_chunks_by_vector_keys(self, vector_keys: list[int]) -> dict[int, ChildChunk]:
+        """Hydrate ChildChunk objects matching USearch uint64 vector keys."""
+        if not vector_keys:
+            return {}
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT vector_key, chunk_id, document_id, parent_chunk_id, content, chunk_index, heading_path
+                FROM chunks
+                WHERE vector_key = ANY(%s);
+                """,
+                (vector_keys,),
+            )
+            rows = cur.fetchall()
+            return {
+                int(row[0]): ChildChunk(
+                    chunk_id=row[1],
+                    document_id=row[2],
+                    parent_chunk_id=row[3],
+                    content=row[4],
+                    chunk_index=row[5],
+                    heading_path=cast(list[str], row[6] or []),
+                )
+                for row in rows
+            }
 
     def get_chunks_by_ids(self, chunk_ids: list[UUID]) -> dict[UUID, ChildChunk]:
         """Retrieves child chunks matching a list of chunk UUIDs."""

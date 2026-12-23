@@ -148,10 +148,10 @@ class DatabasePool:
         min_connections: int = 1,
         max_connections: int = 10,
         timeout_seconds: float = 30.0,
-        db_path: str | None = None,
+        db_path: str | Path | None = None,
         allow_prod_db: bool = False,
     ) -> None:
-        raw = db_path or database_url
+        raw = str(db_path or database_url)
         if raw.startswith("postgresql://") or raw.startswith("postgres://"):
             self.db_path = "data/db/ragnarok.duckdb"
         else:
@@ -227,6 +227,11 @@ class DatabasePool:
         with self.connection() as conn, conn.cursor() as cur:
             cur.execute(sql_content)
 
+    def checkpoint(self) -> None:
+        """Flushes WAL and compacts DuckDB storage safely."""
+        with self.connection() as conn, conn.cursor() as cur:
+            cur.execute("CHECKPOINT;")
+
     def close(self) -> None:
         """Closes the connection manager."""
         with self._lock:
@@ -287,6 +292,9 @@ def _check_bm25_index_health(bm25_path: Path) -> tuple[bool, str]:
     """Verify BM25s index usability from manifest and persisted index artifacts."""
     import json
 
+    tantivy_meta = bm25_path.parent / "tantivy" / "meta.json"
+    if tantivy_meta.exists():
+        return True, "ready"
     if not bm25_path.exists():
         return False, "missing"
     manifest_file = bm25_path / "manifest.json"
@@ -325,6 +333,10 @@ def _check_dense_index_health(dense_path: Path) -> tuple[bool, str]:
     """Verify TurboVec dense index usability from manifest, index.tvim, and id_map.json."""
     import json
 
+    usearch_vec = dense_path.parent / "usearch" / "vectors.usearch"
+    usearch_map = dense_path.parent / "usearch" / "vectors.keymap.json"
+    if usearch_vec.exists() and usearch_map.exists():
+        return True, "ready"
     if not dense_path.exists():
         return False, "missing"
     index_file = dense_path / "index.tvim"
@@ -517,4 +529,76 @@ def inspect_corpus_and_index_health(
         "dense_index_ready": dense_ready,
         "dense_index_detail": dense_detail,
         "corpus_ready": corpus_ready,
+    }
+
+
+def clear_library_corpus(
+    *,
+    db_path: str | Path,
+    bm25_path: str | Path,
+    dense_path: str | Path,
+    quarantine_path: str | Path,
+    extra_dirs: tuple[str | Path, ...] = (),
+) -> dict[str, int]:
+    """
+    Purge all indexed documents, chunks, jobs, evidence ledger rows, indexes,
+    and quarantine/staging artifacts while preserving the DuckDB schema.
+    """
+    import shutil
+
+    pool = get_db_pool(str(db_path))
+    deleted_docs = 0
+    deleted_chunks = 0
+    with pool.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+            )
+            existing_tables = {row[0] for row in cur.fetchall()}
+
+            if "documents" in existing_tables:
+                cur.execute("SELECT COUNT(*) FROM documents")
+                deleted_docs = int(cur.fetchone()[0] or 0)
+            if "chunks" in existing_tables:
+                cur.execute("SELECT COUNT(*) FROM chunks")
+                deleted_chunks = int(cur.fetchone()[0] or 0)
+
+            for table in (
+                "chunks",
+                "parent_chunks",
+                "processing_jobs",
+                "documents",
+                "evidence_items",
+                "evidence_bundles",
+                "raes_decisions",
+                "evidence_records",
+            ):
+                if table in existing_tables:
+                    cur.execute(f"DELETE FROM {table}")
+            with suppress(Exception):
+                cur.execute("CHECKPOINT")
+
+    cleared_files = 0
+    for target_dir in (bm25_path, dense_path, quarantine_path, *extra_dirs):
+        p = Path(target_dir)
+        if not p.exists():
+            continue
+        for child in p.iterdir():
+            if child.name == ".gitkeep":
+                continue
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+            cleared_files += 1
+
+    with suppress(Exception):
+        from ragnarok.retrieval.pipeline import clear_index_cache
+
+        clear_index_cache()
+
+    return {
+        "deleted_documents": deleted_docs,
+        "deleted_chunks": deleted_chunks,
+        "cleared_artifacts": cleared_files,
     }

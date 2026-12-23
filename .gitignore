@@ -37,6 +37,8 @@ secrets/
 data/
 /data/
 data/**
+*.usearch
+*.keymap.json
 
 # Model weights & caches (NEVER commit - local model storage)
 models/
@@ -74,15 +76,23 @@ Thumbs.db
 *.bak
 *.tmp
 *.zip
+*.deb
+google-chrome*
 
 # Developer, agent & local caches
 .agents/
 .claude/
 .gemini/
 .cache/
+.playwright-mcp/
+.ty_cache/
 dev/
 *.log
 logs/
+
+# Manual & generated test corpus bundles
+corpora/manual_test_bundle/
+corpora/expanded_formats_bundle/
 
 # Generated per-call immutable request artifact caches (can be 1,000+ JSON files; .jsonl results stay tracked)
 **/request_artifacts/

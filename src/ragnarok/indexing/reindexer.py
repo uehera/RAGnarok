@@ -17,7 +17,9 @@ from ragnarok.core.config import AppConfig, resolve_repo_path
 from ragnarok.core.models import ChildChunk
 from ragnarok.indexing.dense import DenseIndex, EmbedderProtocol
 from ragnarok.indexing.lexical import LexicalIndex
-from ragnarok.storage.repository import RelationalRepository
+from ragnarok.indexing.tantivy_lexical import TantivyLexicalIndex
+from ragnarok.indexing.usearch_dense import USearchDenseIndex
+from ragnarok.storage.repository import RelationalRepository, ensure_duckdb_indexing_columns
 
 logger = structlog.get_logger(__name__)
 
@@ -40,10 +42,15 @@ class ReindexService:
         self.config = config if config is not None else AppConfig()
         self.bm25_index_dir = resolve_repo_path(bm25_index_dir)
         self.dense_index_dir = resolve_repo_path(dense_index_dir)
+        self.tantivy_dir = resolve_repo_path(self.config.indexing.tantivy_dir)
+        self.usearch_path = resolve_repo_path(self.config.indexing.usearch_path)
         self.embedder = embedder
 
         self.bm25_index_dir.mkdir(parents=True, exist_ok=True)
         self.dense_index_dir.mkdir(parents=True, exist_ok=True)
+        self.tantivy_dir.mkdir(parents=True, exist_ok=True)
+        self.usearch_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_duckdb_indexing_columns(self.repository.pool)
 
     def reindex_all(self, job_id: UUID | None = None) -> int:
         """
@@ -61,20 +68,38 @@ class ReindexService:
             self.repository.update_job_stage(job_id=job_id, stage="indexing")
 
         chunks = self.repository.get_all_child_chunks()
-        logger.info("Retrieved child chunks from DuckDB for re-indexing", count=len(chunks))
-
-        # 1. Build and save lexical index
-        lexical_idx = LexicalIndex(config=self.config.lexical_retrieval)
-        lexical_idx.build(chunks)
-        lexical_idx.save(self.bm25_index_dir)
-
-        # 2. Build and save dense index
-        dense_idx = DenseIndex(
-            config=self.config.dense_retrieval,
-            embedder=self.embedder,
+        logger.info(
+            "Retrieved child chunks from DuckDB for re-indexing",
+            count=len(chunks),
+            backend=self.config.indexing.backend,
         )
-        dense_idx.build(chunks)
-        dense_idx.save(self.dense_index_dir)
+
+        if self.config.indexing.backend == "tantivy_usearch" and not self.config.raes.enabled:
+            tantivy_idx = TantivyLexicalIndex(index_dir=self.tantivy_dir)
+            tantivy_idx.build(chunks)
+            usearch_idx = USearchDenseIndex(
+                config=self.config.dense_retrieval,
+                index_path=self.usearch_path,
+                dtype=self.config.indexing.usearch_dtype,
+                embedder=self.embedder,
+            )
+            usearch_idx.build(chunks)
+        else:
+            # 1. Build and save legacy BM25s lexical index
+            lexical_idx = LexicalIndex(config=self.config.lexical_retrieval)
+            lexical_idx.build(chunks)
+            lexical_idx.save(self.bm25_index_dir)
+
+            # 2. Build and save legacy TurboVec dense index
+            dense_idx = DenseIndex(
+                config=self.config.dense_retrieval,
+                embedder=self.embedder,
+            )
+            dense_idx.build(chunks)
+            dense_idx.save(self.dense_index_dir)
+
+        for doc_id in {c.document_id for c in chunks}:
+            self.repository.update_document_index_status(doc_id, "indexed")
 
         # 3. Finalize processing job
         if job_id is not None:
@@ -111,7 +136,29 @@ class ReindexService:
             all_chunks = self.repository.get_all_child_chunks()
             return len(all_chunks)
 
-        # 1. Incremental dense vector update
+        if self.config.indexing.backend == "tantivy_usearch" and not self.config.raes.enabled:
+            tantivy_idx = TantivyLexicalIndex(index_dir=self.tantivy_dir)
+            tantivy_idx.delete_document(document_id)
+            tantivy_idx.add_chunks(new_chunks)
+
+            usearch_idx = USearchDenseIndex(
+                config=self.config.dense_retrieval,
+                index_path=self.usearch_path,
+                dtype=self.config.indexing.usearch_dtype,
+                embedder=self.embedder,
+            )
+            usearch_idx.add_chunks(new_chunks)
+            self.repository.update_document_index_status(document_id, "indexed")
+            total_count = len(usearch_idx.index)
+            if job_id is not None:
+                self.repository.update_job_stage(
+                    job_id=job_id,
+                    stage="completed",
+                    completed=True,
+                )
+            return total_count
+
+        # 1. Incremental dense vector update (legacy BM25s + TurboVec)
         all_chunks: list[ChildChunk] | None = None
         dense_idx = DenseIndex.load(
             index_dir=self.dense_index_dir,
@@ -149,9 +196,104 @@ class ReindexService:
         )
         return len(all_chunks)
 
+    def delete_document_from_indexes(
+        self, document_id: UUID, vector_keys: list[int] | None = None
+    ) -> int:
+        """
+        Incrementally remove a deleted document's chunks from Tantivy and USearch (<5ms)
+        or fall back to full rebuild for legacy BM25s + TurboVec.
+        """
+        if self.config.indexing.backend == "tantivy_usearch" and not self.config.raes.enabled:
+            tantivy_idx = TantivyLexicalIndex(index_dir=self.tantivy_dir)
+            tantivy_idx.delete_document(document_id)
+            usearch_idx = USearchDenseIndex(
+                config=self.config.dense_retrieval,
+                index_path=self.usearch_path,
+                dtype=self.config.indexing.usearch_dtype,
+                embedder=self.embedder,
+            )
+            if vector_keys:
+                usearch_idx.delete_keys(vector_keys)
+            return len(usearch_idx.index)
+        return self.reindex_all()
+
     def sync_after_delete(self) -> int:
         """
-        Synchronizes BM25s and TurboVec indexes after document deletion in DuckDB.
+        Synchronizes Tantivy/USearch or legacy BM25s/TurboVec indexes after deletion.
         Purges stale chunks so deleted documents cannot be retrieved.
         """
         return self.reindex_all()
+
+
+def sync_indexes_if_needed(
+    pool: Any,
+    config: AppConfig | None = None,
+    embedder: EmbedderProtocol | None = None,
+) -> dict[str, Any]:
+    """
+    Verify DuckDB child chunks match Tantivy and USearch INT8 artifacts on startup.
+    Automatically rebuilds indexes if counts or chunk UUIDs are out of sync.
+    """
+    import json
+
+    cfg = config if config is not None else load_config()
+    backend = "legacy" if cfg.raes.enabled else cfg.indexing.backend
+    if backend != "tantivy_usearch":
+        return {"synced": True, "reindexed": False, "skipped": True, "reason": "non_tantivy_backend"}
+
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT chunk_id FROM chunks")
+        db_ids = {str(r[0]) for r in cur.fetchall()}
+
+    tantivy_dir = Path(resolve_repo_path(cfg.indexing.tantivy_dir))
+    usearch_path = Path(resolve_repo_path(cfg.indexing.usearch_path))
+    keymap_path = usearch_path.with_suffix(".keymap.json")
+
+    tantivy_ready = (tantivy_dir / "meta.json").exists()
+    tantivy_count = 0
+    if tantivy_ready:
+        try:
+            tantivy_count = TantivyLexicalIndex(index_dir=tantivy_dir).index.searcher().num_docs
+        except Exception:
+            tantivy_ready = False
+
+    usearch_ready = usearch_path.exists() and keymap_path.exists()
+    keymap_ids: set[str] = set()
+    if usearch_ready:
+        try:
+            raw_map = json.loads(keymap_path.read_text(encoding="utf-8"))
+            if isinstance(raw_map, dict):
+                keymap_ids = {str(v) for v in raw_map.values()}
+            else:
+                usearch_ready = False
+        except Exception:
+            usearch_ready = False
+
+    if db_ids:
+        needs_sync = (
+            (not tantivy_ready)
+            or (not usearch_ready)
+            or (tantivy_count != len(db_ids))
+            or (keymap_ids != db_ids)
+        )
+    else:
+        needs_sync = (tantivy_count > 0) or (len(keymap_ids) > 0)
+
+    if not needs_sync:
+        return {"synced": True, "reindexed": False, "db_chunks": len(db_ids)}
+
+    logger.warning(
+        "Detected DuckDB <-> Tantivy/USearch index mismatch; auto-reindexing",
+        db_chunks=len(db_ids),
+        tantivy_chunks=tantivy_count,
+        usearch_chunks=len(keymap_ids),
+    )
+    repo = RelationalRepository(pool)
+    count = ReindexService(repository=repo, config=cfg, embedder=embedder).reindex_all()
+    return {
+        "synced": True,
+        "reindexed": True,
+        "db_chunks": count,
+        "previous_tantivy": tantivy_count,
+        "previous_usearch": len(keymap_ids),
+    }

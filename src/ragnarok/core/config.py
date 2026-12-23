@@ -118,7 +118,28 @@ class IngestionConfig(BaseModel):
     staging_directory: Path = Field(default_factory=lambda: Path("data/staging"))
     raw_directory: Path = Field(default_factory=lambda: Path("data/raw"))
     parsed_directory: Path = Field(default_factory=lambda: Path("data/parsed"))
-    supported_formats: list[str] = Field(default_factory=lambda: [".pdf", ".docx", ".md", ".txt"])
+    supported_formats: list[str] = Field(
+        default_factory=lambda: [
+            ".pdf",
+            ".docx",
+            ".md",
+            ".txt",
+            ".csv",
+            ".tsv",
+            ".json",
+            ".jsonl",
+            ".html",
+            ".htm",
+            ".py",
+            ".js",
+            ".ts",
+            ".sql",
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".sh",
+        ]
+    )
     batch_size: int = Field(default=50, ge=1)
     deduplication: IngestionDeduplicationConfig = Field(
         default_factory=IngestionDeduplicationConfig
@@ -153,6 +174,15 @@ class LexicalRetrievalConfig(BaseModel):
     case: str = Field(default="lowercase")
     stop_words_removed: bool = Field(default=True)
     stemming_enabled: bool = Field(default=True)
+
+
+class IndexingConfig(BaseModel):
+    """Local-production indexing backend selection (USearch INT8 + Tantivy vs legacy BM25s + TurboVec)."""
+
+    backend: Literal["tantivy_usearch", "legacy"] = Field(default="tantivy_usearch")
+    usearch_dtype: Literal["i8", "f16", "f32"] = Field(default="i8")
+    tantivy_dir: str = Field(default="data/indexes/tantivy")
+    usearch_path: str = Field(default="data/indexes/usearch/vectors.usearch")
 
 
 class RerankerConfig(BaseModel):
@@ -252,6 +282,18 @@ class GenerationCitationsConfig(BaseModel):
     show_provenance: bool = Field(default=True)
 
 
+class ModelRateLimitEntry(BaseModel):
+    rpm: int | None = Field(default=None, ge=1)
+    rpd: int | None = Field(default=None, ge=1)
+
+
+class GenerationRateLimitsConfig(BaseModel):
+    enabled: bool = Field(default=False)
+    max_wait_seconds: float = Field(default=5.0, ge=0.0)
+    retry_on_429: int = Field(default=1, ge=0, le=3)
+    models: dict[str, ModelRateLimitEntry] = Field(default_factory=dict)
+
+
 class GenerationConfig(BaseModel):
     model: str = Field(default="groq/qwen/qwen3.8-27b")
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
@@ -260,6 +302,7 @@ class GenerationConfig(BaseModel):
     timeout_seconds: float = Field(default=15.0, gt=0.0)
     fallbacks: GenerationFallbacksConfig = Field(default_factory=GenerationFallbacksConfig)
     citations: GenerationCitationsConfig = Field(default_factory=GenerationCitationsConfig)
+    rate_limits: GenerationRateLimitsConfig = Field(default_factory=GenerationRateLimitsConfig)
 
 
 class ApiConfig(BaseModel):
@@ -599,6 +642,14 @@ class RaesConfig(BaseModel):
     escalate_uncertainty_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     min_claim_coverage: float = Field(default=0.25, ge=0.0, le=1.0)
     preserve_conflicts: bool = Field(default=True)
+    cra_backend: str = Field(
+        default="local",
+        description="CRA NLI backend: 'local' (DeBERTa) or 'online_llm' (batched LLM for interactive mode).",
+    )
+    ira_sentence_split: bool = Field(
+        default=True,
+        description="Whether J10 PIGuard splits >400-char passages into sentences (disable for fast interactive mode).",
+    )
     models: RaesModelConfig = Field(default_factory=RaesModelConfig)
 
     @field_validator("allow_fallback_on_error", mode="before")
@@ -628,6 +679,7 @@ class AppConfig(BaseModel):
     embedding: DenseRetrievalConfig = Field(default_factory=DenseRetrievalConfig)
     dense_retrieval: DenseRetrievalConfig = Field(default_factory=DenseRetrievalConfig)
     lexical_retrieval: LexicalRetrievalConfig = Field(default_factory=LexicalRetrievalConfig)
+    indexing: IndexingConfig = Field(default_factory=IndexingConfig)
     hybrid_retrieval: HybridRetrievalConfig = Field(default_factory=HybridRetrievalConfig)
     reranking: RerankerConfig = Field(default_factory=RerankerConfig)
     context_management: ContextManagementConfig = Field(default_factory=ContextManagementConfig)
