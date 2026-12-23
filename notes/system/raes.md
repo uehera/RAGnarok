@@ -1,9 +1,21 @@
-# Security & Evidence Verification (RAES-OPT / Gateway)
+# RAES-OPT & Universal Generation Gateway
 
-## Production Integration Architecture (Phase 4)
-- **Context Pipeline (`src/ragnarok/retrieval/pipeline.py`):** Document-grounded retrieval (`retrieve_and_assemble_context`) invokes `get_shared_raes_opt_components()` and `build_raes_opt_pipeline(registry=registry, components=comp)` (`src/ragnarok/raes/raes_opt_config.py`), executing PRA (including P09), IRA (`PIGuard`), InRA, CRA (`DeBERTa NLI` + entity-relation compatibility), calibrated risk, security eligibility, claim-aware evidence graph, `symmetric_pair_v2` optimization, and query-bound `EvidenceRegistry` authorization.
-- **Dependency Lifecycle:** Shared immutable inference components (`PIGuard`, `DeBERTa NLI`, calibrator) are loaded once per process under a thread-safe lock (`get_shared_raes_opt_components()`), while `EvidenceRegistry` decisions remain strictly query-scoped (`query_id`).
-- **Fail-Closed Policy:** When `raes.enabled = true` and `allow_fallback_on_error = false` (default in `config.toml`), assessor/registry failures raise `RaesFallbackBlockedError` / `RaesUnavailableError` without falling back to unscreened retrieval.
-- **Gateway & Output Guard (`src/ragnarok/gateway/service.py`):** API sync/stream routes (`src/ragnarok/api/routes.py`) and CLI commands (`src/ragnarok/cli/main.py`, `src/ragnarok/cli/repl.py`) resolve the active `EvidenceRegistry` via `resolve_gateway_bundle_and_registry()` and enforce buffered `OutputGuard` verification before releasing responses.
-- **Readiness:** `check_raes_opt_readiness()` reports local model and calibration availability without triggering network downloads.
-- **Research vs. Production Identity:** Production `main` integrates the Phase 4–5.5 hardened `RAES-OPT` runtime; the frozen research baseline is commit `8ae98f3d3108da02c6355729cd6f609ba20600a1` (`research/raes-opt-frozen-set3`). Experimental `RAES-OPT-Code` (`e6c726080785f2e7dc1e059eeb2b68b23f33bbfb`) is archived and **not** merged into production.
+RAGnarok preserves the frozen **RAES-OPT (`8ae98f3`)** research architecture (`src/ragnarok/raes/`, `evidence/`, `gateway/`) alongside its Fast Mode production pipeline.
+
+---
+
+## 1. Operating Mode Boundary
+
+| Mode | `config.toml` | Indexing Backend | Security Enforcement |
+|---|---|---|---|
+| **Fast Mode (Default)** | `raes.enabled = false` | `Tantivy + USearch INT8` | 4-Way Guardrail Shield + lightweight SHA-256 provenance receipt. |
+| **RAES-OPT Mode** | `raes.enabled = true` | `legacy` (`BM25s + TurboVec`) | Full `RaesPipeline` (`PRA`, `IRA`, `InRA`, `CRA`) + `EvidenceRegistry` + `UniversalGenerationGateway`. |
+
+---
+
+## 2. RAES-OPT & Gateway Guarantees (When Enabled)
+
+- **Context Pipeline (`src/ragnarok/retrieval/pipeline.py`):** `retrieve_and_assemble_context()` invokes `get_shared_raes_opt_components()` and `build_raes_opt_pipeline()` (`src/ragnarok/raes/raes_opt_config.py`), executing PRA (P09), IRA (`PIGuard`), InRA, CRA (`DeBERTa NLI` + entity-relation checks), calibrated risk, `SecurityEligibilityPolicy`, `EvidenceGraphBuilder`, `EvidenceOptimizer`, and `EvidenceRegistry` authorization.
+- **Fail-Closed Policy:** When `raes.enabled = true` and `allow_fallback_on_error = false`, assessor or registry failures raise `RaesFallbackBlockedError` / `RaesUnavailableError` without falling back to unscreened retrieval.
+- **Universal Generation Gateway (`src/ragnarok/gateway/service.py`):** Validates `admitted && selected && version_valid` against DuckDB `EvidenceRegistry` before releasing sync or streaming LLM responses.
+- **Frozen Research Identity:** Production `main` preserves the Phase 4–5.5 hardened `RAES-OPT` runtime (`8ae98f3d3108da02c6355729cd6f609ba20600a1`). Experimental `RAES-OPT-Code` (`e6c726080785f2e7dc1e059eeb2b68b23f33bbfb`) is archived and not merged into production.

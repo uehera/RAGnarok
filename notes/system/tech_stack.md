@@ -1,84 +1,83 @@
 # RAGnarok Technology Stack
 
-Every component in RAGnarok is selected to support **in-process execution on commodity CPU hardware** while preserving strict type safety, deterministic testing, and zero external service dependencies.
+Every component in RAGnarok runs **in-process on CPU** (with optional GPU support) while maintaining strict type safety, deterministic test isolation, and zero external service dependencies.
 
 ---
 
-## 1. Runtime & Package Management
+## 1. Runtime & Configuration
 
-| Layer | Technology / Constraint | Purpose in RAGnarok |
+| Layer | Technology / Package | Purpose |
 |---|---|---|
-| **Language Runtime** | Python `>=3.12,<3.13` (`.python-version`) | Core application, async streaming, and scientific/ML bindings. |
-| **Package & Env Manager** | `uv` + `uv_build` (`>=0.12.18,<0.13.0`) | Reproducible dependency resolution (`uv.lock`), fast virtualenv management, and CLI script entrypoints (`rag`, `ragnarok`). |
-| **Configuration & Secrets** | `pydantic >=2.7.0`, `pydantic-settings >=2.2.0`, `tomllib` | Typed validation of `config.toml` and `.env` secrets with repo-root path resolution. |
-| **Structured Logging** | `structlog >=24.1.0` | Structured event logging across ingestion, retrieval, RAES governance, gateway, and API routes. |
+| **Language Runtime** | Python `>=3.12,<3.13` (`.python-version`) | Core async streaming, pipelines, and native bindings. |
+| **Package Manager** | `uv` + `uv_build` (`uv.lock`) | Reproducible environment and CLI entrypoints (`rag`, `ragnarok`, `rag-chat`, `rag-dev`, `rag-ui`). |
+| **Config & Secrets** | `pydantic >=2.7.0`, `pydantic-settings >=2.2.0`, `tomllib` | Typed validation of `config.toml` and `.env` with repo-root resolution (`resolve_repo_path`). |
+| **Logging & Telemetry** | `structlog >=24.1.0` | Structured logging and privacy-safe operational metrics (`/api/metrics`). |
 
 ---
 
 ## 2. Storage, Ingestion & Chunking
 
-| Component | Package / Version Floor | Role & Configuration Defaults |
+| Component | Package / Floor | Role |
 |---|---|---|
-| **Relational & Audit Store** | `duckdb >=2.0.0` | Embedded analytical/relational store (`data/db/ragnarok.duckdb`) for documents, parent/child chunks, processing jobs, and RAES `EvidenceRegistry` audit tables. |
-| **PDF & Document Parsing** | `pymupdf >=2.1`, `pymupdf4llm >=2.1` | Layout-aware PDF-to-Markdown extraction; `.md` and `.txt` files read directly as UTF-8. |
-| **Text Splitting** | `langchain-text-splitters >=0.2.0` | Two-stage `markdown_header_recursive` splitting (`parent_target_size=2000`, `child_target_size=500`, `child_overlap=50`). |
-| **Token Accounting** | `transformers >=4.40.0` (`AutoTokenizer`), `tiktoken >=0.7.0` | Primary and fallback token counters for chunk sizing and `max_tokens=4000` context budgeting. |
+| **Relational & Audit DB** | `duckdb >=2.0.0` | Embedded store (`data/db/ragnarok.duckdb`) for documents, parent/child chunks, jobs, schema migrations, guard-verdict cache, and RAES tables. |
+| **Document Parsing** | `pymupdf >=2.1`, `pymupdf4llm >=2.1`, stdlib/OOXML | Layout-aware `.pdf` extraction plus `.md`, `.txt`, `.docx`, `.csv`, `.json`, `.html`, and code files. |
+| **Text Splitting** | `langchain-text-splitters >=0.2.0` | Two-stage `markdown_header_recursive` splitting (`parent=2000`, `child=500`, `overlap=50`). |
+| **Token Accounting** | `transformers >=4.40.0`, `tiktoken >=0.7.0` | Chunk sizing and `4000`-token smart context budgeting. |
 
 ---
 
 ## 3. Indexing, Retrieval & Reranking
 
-| Component | Package / Version Floor | Role & Configuration Defaults |
+| Component | Package / Floor | Role |
 |---|---|---|
-| **Lexical Search** | `bm25s[core] >=0.1.10` | Sparse CSC inverted BM25 index (`method="lucene"`, lowercase, `en_plus` stopwords, English Snowball stemming) persisted under `data/indexes/bm25/`. |
-| **Dense Vector Search** | `turbovec >=0.1.0` | In-process `IdMapIndex` (`bit_width=4`, cosine similarity) with bidirectional UUID-to-`uint64` handle mapping (`VectorIdMap`) persisted under `data/indexes/dense/`. |
-| **Dense Embeddings** | `fastembed >=0.9.1` (ONNX) | Default local ONNX embedder (`BAAI/bge-small-en-v1.5`, `384`-d, `batch_size=100`) avoiding PyTorch runtime startup overhead. |
-| **Cross-Encoder Reranking** | `flashrank >=0.2.10`, `sentence-transformers >=3.0.0` | CPU-optimized ONNX `FlashRank` cross-encoder (`ms-marco-MiniLM-L-12-v2`, `top_n=15` → `top_k=10`) with score caching. |
-| **Hybrid Fusion** | Native Python (`HybridFusionService`) | Reciprocal Rank Fusion (`k=60`) and multi-hop bridge/temporal clause fusion (`run_multihop_search()`). |
+| **Lexical Search (Default)** | `tantivy >=0.27.0` | Disk-backed Rust BM25 index (`en_stem`) with incremental add and single-document deletion (`data/indexes/tantivy/`). |
+| **Dense Vector Search (Default)** | `usearch >=2.26.0` | INT8 quantized HNSW cosine index (`vectors.usearch` + `vectors.keymap.json`) with incremental updates. |
+| **Legacy Research Indexes** | `bm25s[core] >=0.1.10`, `turbovec >=0.1.0` | Preserved for `raes.enabled = true` or `indexing.backend = "legacy"`. |
+| **Embeddings** | `fastembed >=0.9.1` (ONNX) | Local `BAAI/bge-small-en-v1.5` (`384`-d) ONNX embeddings. |
+| **Reranking & Fusion** | `flashrank >=0.2.10`, `sentence-transformers >=3.0.0` | CPU-optimized `ms-marco-MiniLM-L-12-v2` reranker + weighted RRF + multi-hop clause fusion. |
 
 ---
 
-## 4. LLM Serving, Guardrails & RAES
+## 4. LLM Serving, 4-Way Guardrails & RAES
 
-| Component | Package / Version Floor | Role & Configuration Defaults |
+| Component | Package / Floor | Role |
 |---|---|---|
-| **Unified LLM Gateway** | `litellm >=1.40.0`, `groq >=1.7.0` | Async token streaming and multi-model fallback across cloud providers (Groq, OpenAI, Anthropic, Gemini) and local runners (Ollama, vLLM). Default model: `groq/qwen/qwen3.8-27b` with fallback chain `groq/openai/gpt-oss-120b` → `groq/openai/gpt-oss-20b`. |
-| **Guardrail Classifiers** | `onnx >=1.23.2`, `transformers >=4.40.0`, `litellm` | Tier 1 deterministic regex/control-byte fast-path (`<1ms`), Tier 2 semantic/topical guard, `DocumentSecurityGuard`, single-pass `OutputGuard` regex secret/PII redactor, and optional DeBERTa NLI/injection models (`ProtectAI/deberta-v3-base-prompt-injection-v2`, `cross-encoder/nli-deberta-v3-base`). |
-| **RAES Governance** | Native Python (`src/ragnarok/raes/`, `evidence/`, `gateway/`) | Pre-generation evidence assessors (`PRA`, `IRA`, `InRA`, `CRA`), `RiskCalibrator`, `SecurityEligibilityPolicy`, `EvidenceGraphBuilder`, `EvidenceOptimizer`, and `UniversalGenerationGateway`. |
+| **LLM Gateway** | `litellm >=1.40.0`, `groq >=1.7.0` | Streaming + fallback across Groq, Gemini, OpenAI, Anthropic, and local Ollama (`http://localhost:11434`). |
+| **4-Way Guardrails** | `onnx >=1.23.2`, `transformers >=4.40.0`, native regex/Aho-Corasick | Input Guard (Tier 1 + educational escalation + multi-turn), Document Quarantine, Context Guard (SHA-256 cache + surgical line pruning), Output Guard (`SpeculativeStreamSanitizer`, canary tripwire, numeric integrity). |
+| **RAES Research Core** | `src/ragnarok/raes/`, `evidence/`, `gateway/` | Frozen `RAES-OPT` (`8ae98f3`) assessors (`PRA`, `IRA`, `InRA`, `CRA`), graph optimizer, `EvidenceRegistry`, and `UniversalGenerationGateway`. |
 
 ---
 
-## 5. Web API, Offline UI & Terminal Interfaces
+## 5. Web UI, API & CLI
 
 | Layer | Technology / Asset | Purpose |
 |---|---|---|
-| **Web Framework & ASGI** | `fastapi >=0.165.0`, `uvicorn >=0.54.0`, `python-multipart >=0.0.34` | REST & SSE streaming API (`/api/*`), optional `hmac.compare_digest` API key auth, security headers, and static SPA serving. |
-| **Vendored Frontend Assets** | Vanilla HTML/CSS/JS + local `static/vendor/` (`purify.min.js`, `marked.min.js`, `highlight.min.js`, `github-dark.min.css`, `katex/` + 20 `.woff2` fonts, `chart.umd.min.js`) | Zero-CDN air-gapped UI with XSS sanitization (`DOMPurify`), Markdown/code/LaTeX rendering, and 12 interactive benchmark charts. |
-| **CLI & Dual REPLs** | `typer >=0.12.0`, `rich >=13.7.0`, `prompt-toolkit >=3.0.0`, `textual >=0.60.0` | `rag`/`ragnarok` developer CLI deck, Rich tables/panels/progress bars, and interactive `RAG Chat` / `RAG Dev` REPLs with persistent history & completion. |
+| **Web API** | `fastapi >=0.165.0`, `uvicorn >=0.54.0`, `python-multipart >=0.0.34` | REST + SSE streaming endpoints (`/api/*`), optional API key auth, and startup index sync. |
+| **Air-Gapped SPA** | Vanilla HTML/CSS/JS + vendored `DOMPurify`, `Marked`, `Highlight.js`, `KaTeX`, `Chart.js` | Offline-capable UI (`Chat`, `Library`, `Vault`, `Metrics`) with zero CDN dependencies. |
+| **CLI & Shells** | `typer >=0.12.0`, `rich >=13.7.0`, `prompt-toolkit >=3.0.0` | `rag` CLI deck, `rag chat`, and `rag dev` interactive workspace. |
 
 ---
 
-## 6. Quality Assurance, Evaluation & Tooling
+## 6. Testing & Code Quality
 
-| Category | Tools (`pyproject.toml`) | Role |
+| Category | Tools | Purpose |
 |---|---|---|
-| **Testing & Browser E2E** | `pytest >=8.2.0`, `pytest-asyncio >=0.23.0`, `playwright >=1.65.3` | Unit, integration, RAES, chaos, Pipeline Health (`-m pipeline_health`), and live headless Chromium E2E tests (`RAGNAROK_FORBID_PROD_DB=1`). |
-| **Linting & Type Checking** | `ruff >=0.4.0`, `pyright >=1.1.360`, `ty >=1.2.0` | Python 3.12 lint rules (`E, F, I, N, W, UP, B, A, C4, SIM, TID`, line length `100`) and static type verification. |
-| **Evaluation Frameworks** | `ragas >=0.4.4`, `deepeval >=1.0.0` | Golden dataset and 4-metric RAGAS evaluation (`context_precision >= 0.85`, `context_recall >= 0.85`, `faithfulness >= 0.90`, `answer_relevancy >= 0.85`). |
+| **Testing** | `pytest >=8.2.0`, `pytest-asyncio >=0.23.0`, `playwright >=1.65.3` | Isolated unit, integration, curated, security, chaos, and browser E2E suites (`RAGNAROK_FORBID_PROD_DB=1`). |
+| **Lint & Types** | `ruff >=0.4.0`, `pyright >=1.1.360`, `ty >=1.2.0` | Formatting, lint rules, and static type checks. |
+| **Evaluation** | `ragas >=0.4.4`, `deepeval >=1.0.0` | Golden dataset and RAGAS evaluation runners. |
 
 ---
 
-## 7. Stack Dependency Flow
+## 7. Stack Data Flow
 
 ```text
-  [ Client ]  Web SPA (DOMPurify / Marked / Chart.js / KaTeX)  |  Typer + Rich + prompt-toolkit
+  [ Client ]  Web SPA (DOMPurify / Marked / KaTeX / Chart.js)  |  Typer + Rich + prompt-toolkit
        │
        ▼
-  [ Gateway ] FastAPI + Uvicorn  ──►  UniversalGenerationGateway  ──►  LiteLLM / Groq
+  [ Gateway ] FastAPI + Uvicorn  ──►  4-Way Guardrails / RAES  ──►  LiteLLM (Groq / Gemini / Ollama)
        │                                      ▲
        ▼                                      │
-  [ Engine ]  PyMuPDF4LLM -> TwoStageChunker -> DuckDB + EvidenceRegistry + RAES
-                                              │
-                                              ├──► BM25s (Sparse CSC)
-                                              └──► TurboVec (IdMapIndex) + FastEmbed (ONNX) + FlashRank (ONNX)
+  [ Engine ]  Format Parsers -> TwoStageChunker -> DuckDB (Vault + SHA-256 Cache)
+                                              ├──► Tantivy (Rust BM25)
+                                              └──► USearch INT8 (HNSW) + FastEmbed (ONNX) + FlashRank (ONNX)
 ```

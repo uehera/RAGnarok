@@ -1,33 +1,41 @@
-# Documentation Reconciliation Changelog
+# RAGnarok Changelog
 
-## Reconciliation Metadata
-- **Input `notes.zip` SHA-256:** `32bffae1ec5b5be178180eada8a6ff0337094dee2f01f1b56ad7cb84be3fe2a7`
-- **Input `bench.zip` SHA-256:** `dc9347e986d228fea25f82224221f2350e85ecbd447a79d32253ca283a4154a7`
-- **Source Repository HEAD (read-only reference):** `0ed4e3526ef4e450765959ea1a40856b4b230cd2` (clean)
+## [v1.1.opt] — 2026-12-23 — Local-Production Migration, 4-Way Guardrails & Startup Sync
 
-## Added Governance Files
-- `notes/research/experimental_evidence_register.md` — Canonical evidence register with `Run` / `Summary` / `Notes-only` / `Derived` tags and `bench.zip::` source paths.
-- `notes/research/scientific_claims.md` — Claim register (`CLM-01`–`CLM-07`) with allowed manuscript wording and prohibited overgeneralizations.
-- `notes/research/documentation_audit.md` — Full `INC-01`–`INC-20` disposition matrix.
-- `notes/CHANGELOG.md` — This reconciliation summary.
+### Added
+- **Incremental Indexing (`src/ragnarok/indexing/`):** Added `TantivyLexicalIndex` (Rust BM25 with `en_stem` and single-document deletion) and `USearchDenseIndex` (INT8 quantized HNSW cosine index with `vectors.keymap.json` and key deletion).
+- **Automatic Startup Index Sync:** Added `sync_indexes_if_needed()` in `src/ragnarok/indexing/reindexer.py` (wired into `src/ragnarok/api/app.py` lifespan) to detect DuckDB ↔ Tantivy/USearch count or UUID mismatches and auto-reindex on startup.
+- **Expanded Document Ingestion:** Added `.docx`, `.csv`, `.json`, `.html`, and source code parsers alongside `.pdf`, `.md`, and `.txt` (`src/ragnarok/ingestion/parser.py`).
+- **4-Way Guardrails Hardening (Phase 1 & 2):**
+  - Input Guard educational cybersecurity query escalation (`_should_escalate_educational_query`) and multi-turn split-payload detection (`_check_multiturn_split_injection`).
+  - Context Guard DuckDB `chunk_sha256` clean-chunk cache (`003_raes_optimized_schema.sql`), dual-score poison spike detector, and surgical line-level de-fanging (`_surgically_defang_lines`).
+  - Output Guard streaming session `CANARY-<hex>` tripwire, `verify_numeric_citation_integrity()`, and SHA-256 provenance receipts.
+- **Retrieval, Generation & UX:** Added query-aware document filename filtering (`extract_document_filters`), weighted RRF (`infer_rrf_query_weights`), `0ms` instant conversational replies (`src/ragnarok/core/conversational.py`), rate-limit pacing (`src/ragnarok/generation/rate_limiter.py`), optional Ollama fallback readiness, multi-citation normalization, ghost-citation stripping, and Library single-document delete (`DELETE /api/documents/{document_id}`).
+- **Curated Test Suite:** Added `tests/unit/test_curated_comprehensive_suite.py`, `test_tantivy_usearch_indexing.py`, `test_guardrails_hardening.py`, `test_parser_formats.py`, `test_rrf_and_context_opt.py`, and `test_duckdb_raes_schema_and_cache.py` (`302` unit + integration tests passing under `RAGNAROK_FORBID_PROD_DB=1`).
 
-## Reconciled Files
-- **Research (`notes/research/`):** `raes_architecture_and_formulation.md`, `problem_and_threat_model.md`, `empirical_benchmarks_and_ablations.md`, `safety_gates_and_negative_results.md`, `limitations_and_future_directions.md`, `references_and_related_work.md`, `terms.md`, `index.md`.
-- **System (`notes/system/`):** `architecture.md`, `context.md`, `generation.md`, `benchmarks.md`, `guardrails.md`, `retrieval.md`, `ingestion.md`, `storage_index.md`, `api.md`, `tech_stack.md`, `index.md`.
-- **Developer (`notes/developer/`):** `testing.md`, `index.md`, `rag_ui.md`, `experimentations.md`.
-- **Artifacts (`notes/artifacts/*.png`):** Preserved byte-for-byte unchanged (`5` PNGs).
+### Changed
+- **Default Runtime Mode:** Switched default configuration to Fast Mode (`raes.enabled = false`, `indexing.backend = "tantivy_usearch"`) for `2–4s` interactive CPU latency while preserving frozen `RAES-OPT` (`8ae98f3`) via automatic `legacy` (`BM25s + TurboVec`) routing when `raes.enabled = true`.
+- **UI & CLI Alignment:** Redesigned the Metrics UI (`Overview`, `Security`, `Recent Activity`), updated `rag ui` / `rag chat` / `rag dev` (`probes.py`, `visuals.py`, `main.py`, `dev_shell.py`), and refreshed `README.md`, `.gitignore`, and `notes/`.
 
-## Summary of Audit Dispositions (`INC-01`–`INC-20`)
-- **Resolved (`15`):** `INC-01`, `INC-02`, `INC-03`, `INC-04`, `INC-05`, `INC-07`, `INC-11`, `INC-12`, `INC-13`, `INC-14`, `INC-15`, `INC-16`, `INC-19`, `INC-20` (and `INC-01`..`INC-20` cross-propagated).
-- **Qualified (`5`, pending raw artifact/policy verification):** `INC-06` (`18.78 ms` SciFact statistic unspecified), `INC-08` (`150` MultiHop denominator inferred from code), `INC-09` (`9` `†` Notes-only `J10` cells), `INC-10` (`DEC-01` undefined), `INC-17` (`Phase 6.5` `4.19x`/`3.97x` Notes-only), `INC-18` (final proceedings metadata check for `RobustRAG`/`SafeRAG`). *(Exact count: `14` Resolved, `6` Qualified, `0` Unresolved/Concealed.)*
+### Fixed
+- Aligned `ReindexService` (`reindex_all`, `reindex_document`, `delete_document_from_indexes`) with `pipeline.py` so `raes.enabled = true` consistently uses `legacy` indexes.
+- Wrapped `resolve_repo_path(...)` in `Path(...)` in `src/ragnarok/retrieval/pipeline.py` to prevent `TypeError` when path resolvers return `str`.
+- Fixed multi-turn false positive in `src/ragnarok/guardrails/input_guard.py` when an educational cybersecurity query follows a normal conversation turn.
 
-## Packaging Details
-- Packaged exclusively from `notes_reconciliation_stage/notes/` into `notes_corrected.zip` (`36` files: `27` original Markdown + `5` unchanged PNGs + `4` new governance Markdown files).
+### Removed
+- Removed `notes/artifacts/` and stale `BM25s`/`TurboVec` labels in active Fast Mode UI and CLI surfaces; removed `google-chrome-stable_current_amd64.deb` bloat from repo root.
 
+---
 
 ## Phase 3 — Repository Restructuring & Documentation Unification (2026-12-17)
 - Separated private research artifacts and evaluation workspaces into `RAGnarok-Research/` and `dev/`.
 - Centralized maintained application documentation under `notes/` with directory `index.md` navigation.
+
+## Production Hardening & Interface Refinement (2026-12-20)
+- Preserved frozen `RAES-OPT` (`8ae98f3`) exclusively (`RAES-OPT-Code` remains excluded); aligned `config.toml` `[guardrails]` with `leolee99/PIGuard` and `enable_grounding_check = true`.
+- Hardened `FastAPI` (`api/app.py`, `api/routes.py`) with `/api/ready`, structured `500` JSON exception handling, and `DatabasePool` `Path | str` support.
+- Registered `rag-chat`, `rag-ui`, and `rag-dev` script aliases in `pyproject.toml`, enhanced `/sources` RAES-OPT telemetry in `cli/repl.py`, and stabilized the `pytest` suite (`extractors.py`, gateway tests, browser E2E, and conditional guards on moved research-artifact tests).
+- **RAG UI Quality Refinement:** Standardized sanitized error codes & recovery hints (`core/telemetry.py`, `api/routes.py`), replaced stuck `"Measuring..."` / `"Searching..."` placeholders and duplicate error text with a single primary error card (`Retry` + `View details`) in `app.js`, separated `retrieval_ms` from `raes_context_ms` in `retrieval_metrics`, added non-blocking `RAES-OPT` (`PIGuard` + `DeBERTa NLI`) startup warmup in `api/app.py`, cached `GuardrailsService` and enabled real-time token streaming via `SpeculativeStreamSanitizer` when `enable_grounding_check = false` (`config.toml` primary model `groq/openai/gpt-oss-20b`, `timeout_seconds = 10.0`), and refined Metrics UI `"Not measured"` / `"Insufficient data"` semantics.
 - Updated `notes/research/` to a public high-level overview and documented verified production integration status in `notes/system/raes.md`.
 
 ## Phase 4 — Frozen RAES-OPT Production Integration (2026-12-17)
