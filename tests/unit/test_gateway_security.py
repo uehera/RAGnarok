@@ -81,9 +81,11 @@ def test_tier2_and_layer2_fail_closed_when_enabled() -> None:
         enable_injection_detection=True,
         enable_grounding_check=True,
         fail_closed=True,
+        classifier_backend="litellm",
+        model="mock-model",
     )
     in_guard = InputGuard(config=cfg, llm_client=mock_client)
-    in_dec = in_guard.validate("What is RAGnarok?")
+    in_dec = in_guard.validate("Explain the TLS 1.3 rotation policy for the backend service.")
     assert in_dec.is_safe is False
     assert in_dec.tier == "tier2_fail_closed"
 
@@ -92,12 +94,47 @@ def test_tier2_and_layer2_fail_closed_when_enabled() -> None:
     assert out_dec.is_grounded is False
 
 
-def test_gateway_blocks_unadmitted_version_invalid_and_tampered_evidence() -> None:
+def test_gateway_blocks_unadmitted_version_invalid_and_tampered_evidence(tmp_path) -> None:
     """Verifies UniversalGenerationGateway enforces admitted, selected, and version_valid invariants."""
+    from ragnarok.core.models import Document, ParentChunk
+    from ragnarok.evidence.contract import EligibilityDecisionRecord
+    from ragnarok.evidence.registry import EvidenceRegistry
+    from ragnarok.storage.database import DatabasePool
+
     cfg = AppConfig()
-    gateway = UniversalGenerationGateway.from_config(config=cfg)
     doc_id = uuid4()
     parent_id = uuid4()
+    pool = DatabasePool(db_path=tmp_path / "gw_sec.duckdb")
+    registry = EvidenceRegistry(pool)
+    registry.ensure_schema()
+    doc = Document(
+        document_id=doc_id,
+        filename="doc.md",
+        file_type="md",
+        file_size_bytes=26,
+        checksum="a" * 64,
+        raw_file_path="raw/doc.md",
+        parsed_file_path="parsed/doc.md",
+    )
+    parent = ParentChunk(
+        parent_chunk_id=parent_id,
+        document_id=doc_id,
+        parent_index=0,
+        content="Verified evidence content.",
+        token_count=4,
+    )
+    registry.register_document_evidence(doc, [parent], [], provenance_status="VERIFIED")
+    registry.record_decision(
+        EligibilityDecisionRecord(
+            instance_id=uuid4(),
+            query_id=uuid4(),
+            evidence_id=parent_id,
+            content_version=1,
+            state="ADMITTED",
+            reason="test_admitted",
+        )
+    )
+    gateway = UniversalGenerationGateway.from_config(config=cfg, evidence_registry=registry)
 
     block = ContextBlock(
         source_index=1,

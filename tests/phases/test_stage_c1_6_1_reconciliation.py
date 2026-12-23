@@ -10,6 +10,12 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[3] / "dev" / "research" / "raes").exists(),
+    reason="Historical C1.6.1 research artifacts moved to RAGnarok-Research",
+)
 
 from ragnarok.calibration import (
     CalibrationDatasetRecord,

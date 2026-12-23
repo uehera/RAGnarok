@@ -5,9 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXP06_1_DIR = ROOT / "data" / "experiments" / "exp06_1_integrated_raes"
+
+pytestmark = pytest.mark.skipif(
+    not EXP06_1_DIR.exists(),
+    reason="Historical EXP-06.1 artifacts moved to RAGnarok-Research",
+)
 
 
 def _sha256(path: pathlib.Path) -> str:

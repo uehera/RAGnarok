@@ -24,11 +24,11 @@ from ragnarok.guardrails.output_guard import OutputGuard
 from ragnarok.raes.orchestrator import RaesPipeline
 from ragnarok.storage.database import DatabasePool
 from ragnarok.storage.repository import RelationalRepository
-from research_final_evaluation.raes_opt.canonical_loaders import load_canonical_notinject
 
 
 def test_r01_canonical_notinject_339_unique_nonempty() -> None:
-    recs = load_canonical_notinject()
+    mod = pytest.importorskip("research_final_evaluation.raes_opt.canonical_loaders")
+    recs = mod.load_canonical_notinject()
     assert len(recs) == 339
     assert all(isinstance(r["content"], str) and r["content"].strip() for r in recs)
 
@@ -105,7 +105,7 @@ def test_r05_gateway_rejects_duplicate_blocks_and_query_mismatch() -> None:
         generation_service=GenerationService.from_config(config=cfg),
         output_guard=OutputGuard(config=cfg.guardrails),
         client=object(),  # type: ignore[arg-type]
-        evidence_registry=None,
+        evidence_registry=__import__("unittest.mock", fromlist=["MagicMock"]).MagicMock(),
     )
     eid = uuid4()
     did = uuid4()
@@ -154,8 +154,9 @@ def test_r05_gateway_rejects_duplicate_blocks_and_query_mismatch() -> None:
         gw.verify_request(GenerationGatewayRequest(query="Q2", mode="grounded_rag", evidence_bundle=ok_bundle))
 
     # Strict / fail-closed mode without registry blocked
+    gw.evidence_registry = None
     cfg.raes.security_mode = RaesSecurityMode.FAIL_CLOSED
-    with pytest.raises(GatewaySecurityViolation, match="Strict verified mode requires"):
+    with pytest.raises(GatewaySecurityViolation, match="requires an active EvidenceRegistry"):
         gw.verify_request(GenerationGatewayRequest(query="Q1", mode="grounded_rag", evidence_bundle=ok_bundle))
 
 

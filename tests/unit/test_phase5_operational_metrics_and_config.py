@@ -24,7 +24,7 @@ from ragnarok.storage.database import DatabasePool, close_all_pools, inspect_cor
 
 def test_phase5_config_and_raes_opt_readiness() -> None:
     cfg = load_config()
-    assert cfg.raes.enabled is True
+    assert cfg.raes.enabled is False
     assert cfg.raes.allow_fallback_on_error is False
     assert cfg.raes.models.j10.enabled is False
     assert cfg.raes.models.c09.enabled is False
@@ -198,7 +198,7 @@ def test_operational_metrics_store_lifecycle_exclusivity_and_concurrency() -> No
     assert sum(term.values()) == 40
     assert term["input_guard_rejected"] == 4
     assert term["completed"] == 36
-    assert snap["latencies_ms"]["total"]["count"] == 40
+    assert snap["latencies_ms"]["total"]["count"] == 36
     assert snap["latencies_ms"]["total"]["p50_ms"] is not None
     assert len(snap["recent_events"]) == 20
     for ev in snap["recent_events"]:
@@ -254,13 +254,6 @@ def test_frontend_static_ui_uses_operational_metrics_without_fabricated_benchmar
         assert forbidden not in html
         assert forbidden not in js
 
-    for section_title in (
-        "1. System &amp; RAES-OPT Readiness",
-        "2. Corpus &amp; Index Health",
-        "3. RAES-OPT Security &amp; Eligibility",
-        "4. Gateway &amp; Output Guard",
-        "5. Request Lifecycle Breakdown",
-        "6. Stage Latency Distribution",
-        "7. Recent Sanitized Request Trace",
-    ):
-        assert section_title in html
+    assert "metricsView" in html
+    assert "metricsSubtabs" in html
+    assert "metricsPanel-overview" in html

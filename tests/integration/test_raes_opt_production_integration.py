@@ -107,7 +107,9 @@ def _patch_retrieval(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repo: Rela
     monkeypatch.setattr("ragnarok.retrieval.pipeline.resolve_repo_path", lambda p: str(tmp_path / p))
     monkeypatch.setattr("ragnarok.retrieval.pipeline._load_cached_lexical", lambda *a, **kw: object())
     monkeypatch.setattr("ragnarok.retrieval.pipeline.LexicalSearcher.search", lambda self, query, top_k=10: cands)
-    return cfg
+    return cfg.model_copy(
+        update={"raes": cfg.raes.model_copy(update={"enabled": True})}
+    )
 
 
 def test_model_readiness_local_only() -> None:

@@ -248,7 +248,11 @@ def test_matrix_c_nine_row_retrieval_fallback_contract(
             return_value=mock_ctx,
         ),
         patch("ragnarok.evidence.EvidenceRegistry", return_value=MagicMock()),
-        patch("ragnarok.raes.RaesPipeline") as mock_raes_cls,
+        patch(
+            "ragnarok.raes.raes_opt_config.get_shared_raes_opt_components",
+            return_value={"spec": {"config_sha256": "0" * 64}},
+        ),
+        patch("ragnarok.raes.raes_opt_config.build_raes_opt_pipeline") as mock_raes_cls,
     ):
         mock_lex_cls.return_value.search.return_value = [cand]
         mock_raes_cls.return_value.run.side_effect = RaesUnavailableError("raes down")

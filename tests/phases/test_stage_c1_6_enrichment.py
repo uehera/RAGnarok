@@ -6,9 +6,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAES = REPO_ROOT.parent / "dev" / "research" / "raes"
+
+pytestmark = pytest.mark.skipif(
+    not RAES.exists(),
+    reason="Historical C1 research artifacts moved to RAGnarok-Research",
+)
 
 
 def test_bipia_provenance_classification_integrity() -> None:

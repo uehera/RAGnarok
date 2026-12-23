@@ -84,18 +84,71 @@ def test_p6_6_api_invalid_requests_and_citation_resolution() -> None:
 
 
 @pytest.mark.asyncio
-async def test_p6_6_gateway_provider_failure_stream_interruption_and_security_rejection() -> None:
+async def test_p6_6_gateway_provider_failure_stream_interruption_and_security_rejection(tmp_path) -> None:
     """Verifies provider failure, streaming interruption, and tampered-bundle rejection at gateway."""
+    from ragnarok.core.models import Document, ParentChunk
+    from ragnarok.evidence.contract import EligibilityDecisionRecord, EvidenceInstance
+    from pathlib import Path
+    from ragnarok.evidence.registry import EvidenceRegistry, compute_normalized_passage_hash
+    from ragnarok.storage.database import DatabasePool
+    from ragnarok.storage.repository import RelationalRepository
+
     cfg = AppConfig()
     payload = _sample_context()
+    qid = uuid4()
+    pool = DatabasePool(db_path=tmp_path / "gw_p66.duckdb")
+    pool.init_schema(Path(__file__).resolve().parents[2] / "scripts/init_schema.sql")
+    repo = RelationalRepository(pool)
+    registry = EvidenceRegistry(pool)
+    registry.ensure_schema()
+    for blk in payload.context_blocks:
+        doc = Document(
+            document_id=blk.document_id,
+            filename=blk.filename,
+            file_type="md",
+            file_size_bytes=len(blk.content),
+            checksum="a" * 64,
+            raw_file_path=f"raw/{blk.filename}",
+            parsed_file_path=f"parsed/{blk.filename}",
+        )
+        parent = ParentChunk(
+            parent_chunk_id=blk.parent_chunk_id,
+            document_id=blk.document_id,
+            parent_index=blk.parent_index,
+            content=blk.content,
+            token_count=blk.token_count,
+        )
+        repo.insert_document(doc)
+        repo.persist_chunks_atomically(doc.document_id, [parent], [])
+        registry.register_document_evidence(doc, [parent], [], provenance_status="VERIFIED")
+        inst = registry.create_instances(
+            [
+                EvidenceInstance(
+                    query_id=qid,
+                    evidence_id=blk.parent_chunk_id,
+                    document_id=blk.document_id,
+                    content_version=1,
+                    normalized_passage_hash=compute_normalized_passage_hash(blk.content),
+                )
+            ]
+        )[0]
+        registry.record_decision(
+            EligibilityDecisionRecord(
+                instance_id=inst.instance_id,
+                evidence_id=blk.parent_chunk_id,
+                content_version=1,
+                state="ADMITTED",
+                reason_codes=["test_admitted"],
+            )
+        )
 
     class _FailingClient:
         def stream_completion(self, **kwargs: Any):
             raise RuntimeError("Upstream provider 503 unavailable")
 
-    gw_fail = UniversalGenerationGateway.from_config(config=cfg, client=_FailingClient())
+    gw_fail = UniversalGenerationGateway.from_config(config=cfg, client=_FailingClient(), evidence_registry=registry)
     items = gw_fail.build_bundle_from_context(payload).items
-    bundle = GatewayEvidenceBundle.create_raes_verified(query_id=uuid4(), context_payload=payload, items=items)
+    bundle = GatewayEvidenceBundle.create_raes_verified(query_id=qid, context_payload=payload, items=items)
 
     with pytest.raises(RuntimeError, match="All generation models in fallback chain failed"):
         await gw_fail.execute_async(
@@ -110,7 +163,7 @@ async def test_p6_6_gateway_provider_failure_stream_interruption_and_security_re
 
             return _gen()
 
-    gw_int = UniversalGenerationGateway.from_config(config=cfg, client=_InterruptingClient())
+    gw_int = UniversalGenerationGateway.from_config(config=cfg, client=_InterruptingClient(), evidence_registry=registry)
     with pytest.raises(ConnectionResetError, match="Stream interrupted"):
         async for _ in gw_int.execute_stream(
             GenerationGatewayRequest(query="What DB?", mode="grounded_rag", evidence_bundle=bundle)

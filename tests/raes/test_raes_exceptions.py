@@ -139,7 +139,11 @@ def test_security_mode_propagates_from_app_config_to_policy() -> None:
         patch("ragnarok.retrieval.pipeline.DenseIndex.load", side_effect=RuntimeError("skip")),
         patch("ragnarok.retrieval.pipeline.ContextManagementService.from_config") as mock_ctx_svc,
         patch("ragnarok.evidence.EvidenceRegistry", return_value=MagicMock()),
-        patch("ragnarok.raes.RaesPipeline") as mock_raes_cls,
+        patch(
+            "ragnarok.raes.raes_opt_config.get_shared_raes_opt_components",
+            return_value={"spec": {"config_sha256": "0" * 64}},
+        ),
+        patch("ragnarok.raes.raes_opt_config.build_raes_opt_pipeline") as mock_raes_cls,
     ):
         mock_lex_cls.return_value.search.return_value = [candidate]
         ctx_instance = MagicMock()
@@ -150,9 +154,9 @@ def test_security_mode_propagates_from_app_config_to_policy() -> None:
         real_raes = RaesPipeline()
 
         def _capture_run(*args: Any, **kwargs: Any) -> Any:
-            passed_policy = mock_raes_cls.call_args.kwargs.get("policy")
+            passed_mode = mock_raes_cls.call_args.kwargs.get("security_mode")
             captured_modes.append(
-                passed_policy.config.security_mode if passed_policy is not None else real_raes.policy.config.security_mode
+                passed_mode if passed_mode is not None else real_raes.policy.config.security_mode
             )
             return real_raes.run(*args, **kwargs)
 

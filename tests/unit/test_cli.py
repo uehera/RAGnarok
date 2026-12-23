@@ -326,12 +326,12 @@ def test_probe_embed() -> None:
 
 
 def test_probe_bm25() -> None:
-    """Verifies rag test bm25 displays query tokens and inverted index matches."""
+    """Verifies rag test bm25 displays query tokens and lexical index matches."""
     res = runner.invoke(app, ["test", "bm25", "hybrid retrieval and lexical tokenizer"])
     assert res.exit_code == 0
-    assert "Lexical Tokenizer Probe" in res.output
+    assert "Lexical Tokenizer & Index Probe" in res.output
     assert "Query Token Analysis" in res.output
-    assert "BM25 tokenizer probe completed" in res.output
+    assert "Tantivy lexical probe completed" in res.output
 
 
 def test_probe_route() -> None:
@@ -557,8 +557,8 @@ def test_visuals_stats_dashboard(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr().out
     assert "RAGnarok System Storage & Index Status" in captured
     assert "Total Documents Stored" in captured
-    assert "BM25s Lexical Index" in captured
-    assert "TurboVec Dense Index" in captured
+    assert "Tantivy Lexical Index" in captured
+    assert "USearch I8 Dense Index" in captured
 
 
 # ---------------------------------------------------------------------------

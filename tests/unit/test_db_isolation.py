@@ -69,7 +69,13 @@ def test_b1_isolated_tmp_path_dbs_are_independent_and_deterministic(
             tables_b = [r[0] for r in cur.fetchall()]
 
     assert tables_a == tables_b
-    assert tables_a == ["chunks", "documents", "parent_chunks", "processing_jobs"]
+    assert tables_a == [
+        "chunks",
+        "documents",
+        "parent_chunks",
+        "processing_jobs",
+        "schema_migrations",
+    ]
     assert Path(isolated_db_pool.db_path) != db_b
 
     post_hashes = {p: _sha256(p) for p in PROTECTED_DBS if p.exists()}

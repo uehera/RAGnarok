@@ -24,7 +24,13 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import pytest
 from pathlib import Path
+
+pytestmark = pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[3] / "dev" / "research" / "raes").exists(),
+    reason="Historical C1.6.3 research artifacts moved to RAGnarok-Research",
+)
 
 from ragnarok.calibration import (
     CalibrationDatasetRecord,

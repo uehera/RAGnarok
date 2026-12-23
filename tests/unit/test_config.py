@@ -129,7 +129,7 @@ def test_cwd_independent_config_and_api_paths(
 
     cfg = load_config()
     assert cfg.embedding.model == cfg.dense_retrieval.model == "BAAI/bge-small-en-v1.5"
-    assert cfg.hybrid_retrieval.reranker.model == cfg.reranking.model == "ms-marco-MiniLM-L-12-v2"
+    assert cfg.hybrid_retrieval.reranker.model == cfg.reranking.model == "ms-marco-TinyBERT-L-2-v2"
     assert resolve_repo_path(cfg.guardrails.quarantine_directory) == expected_quarantine
     stats = get_stats()
     assert stats["status"] == "online"

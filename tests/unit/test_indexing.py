@@ -330,6 +330,7 @@ def test_reindex_service_standalone_regeneration(
     # Initialize ReindexService with deterministic embedder
     embedder = DeterministicEmbedder(dimension=384)
     app_config = AppConfig()
+    app_config.indexing.backend = "legacy"
     app_config.dense_retrieval.vector_dimension = 384
 
     reindexer = ReindexService(
@@ -407,6 +408,7 @@ def test_incremental_document_reindex(
 
     embedder = DeterministicEmbedder(dimension=384)
     app_config = AppConfig()
+    app_config.indexing.backend = "legacy"
     app_config.dense_retrieval.vector_dimension = 384
 
     reindexer = ReindexService(

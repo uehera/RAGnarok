@@ -168,18 +168,19 @@ def test_stage4_live_browser_ui_and_sse_e2e(live_uvicorn_server: tuple[str, list
         assert page.locator("#chatEmptyState").is_visible()
         assert "RAES" in page.locator(".engine-badge").inner_text()
 
-        # Verify /api/benchmarks phase6 live payload
+        # Verify /api/benchmarks compatibility alias & live operational report
         bench_resp = page.request.get(f"{base_url}/api/benchmarks")
         assert bench_resp.status == 200
         bench_json = bench_resp.json()
-        assert bench_json["phase6"]["safeguards"]["raes_enabled"] is True
-        assert bench_json["phase6"]["safeguards"]["j10_enabled"] is False
-        assert bench_json["phase6"]["safeguards"]["c09_enabled"] is False
-        assert bench_json["phase6"]["p6_5"]["raes_duckdb_p50_ms"] == 101.89
+        assert bench_json["system"]["safeguards"]["raes_enabled"] is True
+        assert bench_json["system"]["safeguards"]["j10_enabled"] is False
+        assert bench_json["system"]["safeguards"]["c09_enabled"] is False
+        assert "operational" in bench_json
+        assert "corpus" in bench_json
 
         report_resp = page.request.get(f"{base_url}/api/benchmarks/report")
         assert report_resp.status == 200
-        assert "RAGnarok System Evaluation" in report_resp.text()
+        assert "RAGnarok Operational Telemetry Report" in report_resp.text()
 
         # 1. Verify LIBRARY, VAULT, METRICS, and CHAT tabs
         page.click('.nav-btn[data-tab="library"]')
@@ -193,27 +194,23 @@ def test_stage4_live_browser_ui_and_sse_e2e(live_uvicorn_server: tuple[str, list
 
         page.click('.nav-btn[data-tab="metrics"]')
         page.wait_for_selector("#metricsView", state="visible")
-        assert page.locator("#recallLineChart").is_visible()
-        assert page.locator("#crossDomainBarChart").is_visible()
+        assert page.locator("#metricsPanel-overview").is_visible()
+        assert page.locator("#metricsSystemTbody").is_visible()
 
         page.click('.metrics-subtab-btn[data-metrics-tab="security"]')
-        page.wait_for_selector("#securityBarChart", state="visible")
-        page.wait_for_selector("#groundingRadarChart", state="visible")
+        page.wait_for_selector("#metricsPanel-security", state="visible")
+        assert page.locator("#metricsRaesTbody").is_visible()
+        assert page.locator("#metricsGatewayTbody").is_visible()
 
         page.click('.metrics-subtab-btn[data-metrics-tab="performance"]')
-        page.wait_for_selector("#p65SpeedupBarChart", state="visible")
-        page.wait_for_selector("#latencyLineChart", state="visible")
+        page.wait_for_selector("#metricsPanel-performance", state="visible")
+        assert page.locator("#latencyStageChart").is_visible()
+        assert page.locator("#metricsLatencyTbody").is_visible()
 
-        page.click('.metrics-subtab-btn[data-metrics-tab="matrix"]')
-        page.wait_for_selector("#benchmarkDatasetsTable", state="visible")
-        page.wait_for_selector("#masterScorecardTable", state="visible")
-        scorecard_text = page.locator("#masterScorecardTable").inner_text()
-        assert "4.19x / 3.97x" in scorecard_text
-        assert "Gated (j10=False, c09=False)" in scorecard_text
-        metrics_text = page.locator("#metricsView").inner_text()
-        assert "101.89 ms" in metrics_text
-        assert "P6.2 Live Groq Adjudication" in metrics_text
-        assert "2.5s compute penalty" not in metrics_text
+        page.click('.metrics-subtab-btn[data-metrics-tab="trace"]')
+        page.wait_for_selector("#metricsPanel-trace", state="visible")
+        assert page.locator("#metricsTraceTbody").is_visible()
+        assert page.locator("#metricsCatalogTbody").is_visible()
 
         page.click('.nav-btn[data-tab="chat"]')
         page.wait_for_selector("#chatView", state="visible")
