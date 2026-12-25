@@ -1,9 +1,10 @@
 # Developer Documentation
 
-Quick, practical guides for setting up, running, developing, and testing **RAGnarok** locally.
+Quick, practical guides for setting up, running, developing, testing, and benchmarking **RAGnarok** locally.
 
 - [Back to Docs Index](../index.md)
-- [Setup & Quick Start](setup.md) — Install `uv`, configure `.env`, ingest docs, and verify health.
-- [Development Guide](development.md) — Use `rag chat`, `rag dev`, `rag ui`, and understand the core pipeline.
-- [CLI Reference](cli.md) — Commands, flags, and isolated component probes (`rag test <probe>`).
-- [Testing & Verification](testing.md) — Isolated test suites, curated comprehensive suite, and lint/type checks.
+
+- [Setup & Quick Start](setup.md) — Prerequisites, `uv sync`, `.env` / `config.toml`, ordered init scripts, and troubleshooting.
+- [Developer Guide](developer.md) — End-to-end pipeline and comprehensive `rag chat`, `rag dev`, and `rag ui` workflows.
+- [CLI Reference](cli.md) — Complete `uv run ...` command reference, query flags, and isolated `rag test <probe>` tools.
+- [Testing & Verification](testing.md) — Isolated `pytest` suites (`RAGNAROK_FORBID_PROD_DB=1`), lint/type checks, and 4-pillar system benchmarks.
