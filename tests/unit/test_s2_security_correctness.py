@@ -22,11 +22,11 @@ from ragnarok.features.contract import EvidenceFeatureBundle, FeatureValue
 from ragnarok.gateway.contract import GatewayEvidenceBundle, GenerationGatewayRequest
 from ragnarok.gateway.service import GatewaySecurityViolation, UniversalGenerationGateway
 from ragnarok.generation.service import GenerationService
+from ragnarok.graph.contract import EvidenceGraph
 from ragnarok.guardrails.context_guard import ContextSecurityGuard
 from ragnarok.guardrails.document_guard import scan_and_defang_document
 from ragnarok.guardrails.input_guard import InputGuard
 from ragnarok.guardrails.output_guard import OutputGuard, SpeculativeStreamSanitizer
-from ragnarok.graph.contract import EvidenceGraph
 from ragnarok.optimizer.contract import OptimizerConfig
 from ragnarok.optimizer.selector import EvidenceOptimizer
 from ragnarok.raes.orchestrator import RAES_S2_VERSION, RaesPipeline

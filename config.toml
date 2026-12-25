@@ -147,6 +147,7 @@ show_waterfall = true
 show_provenance = true
 
 [raes]
+locked = true
 enabled = false
 security_mode = "normal"
 allow_fallback_on_error = false

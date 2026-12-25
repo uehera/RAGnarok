@@ -355,6 +355,7 @@ class DevShellSession:
             # Doctor
             elif cmd in ("doctor", "doc"):
                 import typer
+
                 from ragnarok.cli.main import doctor_command
 
                 with contextlib.suppress(SystemExit, typer.Exit):

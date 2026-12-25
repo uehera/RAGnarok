@@ -549,34 +549,33 @@ def clear_library_corpus(
     pool = get_db_pool(str(db_path))
     deleted_docs = 0
     deleted_chunks = 0
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
-            )
-            existing_tables = {row[0] for row in cur.fetchall()}
+    with pool.connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        )
+        existing_tables = {row[0] for row in cur.fetchall()}
 
-            if "documents" in existing_tables:
-                cur.execute("SELECT COUNT(*) FROM documents")
-                deleted_docs = int(cur.fetchone()[0] or 0)
-            if "chunks" in existing_tables:
-                cur.execute("SELECT COUNT(*) FROM chunks")
-                deleted_chunks = int(cur.fetchone()[0] or 0)
+        if "documents" in existing_tables:
+            cur.execute("SELECT COUNT(*) FROM documents")
+            deleted_docs = int(cur.fetchone()[0] or 0)
+        if "chunks" in existing_tables:
+            cur.execute("SELECT COUNT(*) FROM chunks")
+            deleted_chunks = int(cur.fetchone()[0] or 0)
 
-            for table in (
-                "chunks",
-                "parent_chunks",
-                "processing_jobs",
-                "documents",
-                "evidence_items",
-                "evidence_bundles",
-                "raes_decisions",
-                "evidence_records",
-            ):
-                if table in existing_tables:
-                    cur.execute(f"DELETE FROM {table}")
-            with suppress(Exception):
-                cur.execute("CHECKPOINT")
+        for table in (
+            "chunks",
+            "parent_chunks",
+            "processing_jobs",
+            "documents",
+            "evidence_items",
+            "evidence_bundles",
+            "raes_decisions",
+            "evidence_records",
+        ):
+            if table in existing_tables:
+                cur.execute(f"DELETE FROM {table}")
+        with suppress(Exception):
+            cur.execute("CHECKPOINT")
 
     cleared_files = 0
     for target_dir in (bm25_path, dense_path, quarantine_path, *extra_dirs):

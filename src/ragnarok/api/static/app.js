@@ -429,9 +429,9 @@ document.addEventListener("DOMContentLoaded", () => {
       badgeClass: "badge-blue",
       tone: "blue",
       title: "Built-in System Overview",
-      summary: "No matching documents were found in the Library, so RAGnarok returned its built-in RAES overview.",
+      summary: "No matching documents were found in the Library, so RAGnarok returned its built-in system overview.",
       rows: [["Corpus Match", "0 chunks (Fallback active)"]],
-      hint: "Upload RAES documentation in Library for document-grounded answers with citations.",
+      hint: "Upload documents in Library for document-grounded answers with citations.",
     });
   }
 
@@ -934,9 +934,10 @@ document.addEventListener("DOMContentLoaded", () => {
                   }
 
                   // Append Grounding Status Tag
-                  const snapshotPrefix = eventData.raes_telemetry && eventData.raes_telemetry.snapshot_hash_prefix
+                  const raesActive = Boolean(eventData.raes_telemetry && eventData.raes_telemetry.raes_opt_active);
+                  const snapshotPrefix = raesActive && eventData.raes_telemetry.snapshot_hash_prefix
                     ? ` · RAES Ledger [${escapeHtml(eventData.raes_telemetry.snapshot_hash_prefix)}]`
-                    : "";
+                    : ` · 4-Way Guardrails · SHA-256 Evidence Receipt`;
                   const redactedCount = Array.isArray(eventData.secrets_redacted)
                     ? eventData.secrets_redacted.length
                     : (Number(eventData.secrets_redacted) || 0);
@@ -2163,7 +2164,7 @@ document.addEventListener("DOMContentLoaded", () => {
         { key: 'total', label: 'End-to-End' },
         { key: 'retrieval', label: 'Retrieval' },
         { key: 'rerank', label: 'Rerank' },
-        { key: 'context_and_raes', label: 'Context / RAES' },
+        { key: 'context_and_raes', label: 'Context Assembly' },
         { key: 'generation', label: 'Generation' },
       ];
       const p50s = stages.map((s) => lat[s.key]?.p50_ms ?? 0);
@@ -2518,7 +2519,7 @@ document.addEventListener("DOMContentLoaded", () => {
         pill.classList.remove("online");
         pill.classList.add("warming");
         pill.innerHTML = `<span class="dot"></span>Warming up...`;
-        pill.title = "Loading local retrieval and RAES-OPT models in background";
+        pill.title = "Loading local retrieval and guardrail models in background";
         setTimeout(pollWarmupStatus, 2000);
       } else {
         pill.classList.remove("warming");

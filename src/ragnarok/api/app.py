@@ -38,8 +38,12 @@ async def lifespan(_app: FastAPI):
             from ragnarok.indexing.reindexer import sync_indexes_if_needed
 
             sync_indexes_if_needed(pool, cfg)
-        except Exception:
-            pass
+        except Exception as exc:
+            import structlog
+
+            structlog.get_logger(__name__).warning(
+                "Startup DuckDB/index sync check failed", error=str(exc)
+            )
 
     from ragnarok.retrieval.pipeline import start_background_warmup
 
@@ -108,6 +112,12 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "font-src 'self' data:; connect-src 'self'",
+        )
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"

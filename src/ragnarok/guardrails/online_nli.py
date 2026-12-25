@@ -9,6 +9,7 @@ interface and DuckDB raes_nli_cache compatibility.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from typing import Any
@@ -85,11 +86,8 @@ class OnlineLLMNLIClassifier:
 
             limiter = get_shared_rate_limiter_from_config()
             if limiter is not None:
-                try:
+                with contextlib.suppress(RuntimeError):
                     asyncio.run(limiter.acquire(self.model_name))
-                except RuntimeError:
-                    # Already inside an active event loop in this thread; skip async sleep
-                    pass
 
             resp = litellm.completion(
                 model=self.model_name,

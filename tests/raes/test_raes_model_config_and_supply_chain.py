@@ -290,7 +290,7 @@ def test_no_automatic_download_when_snapshot_absent(tmp_path: Path) -> None:
 
 def test_existing_load_config_behavior_preserved() -> None:
     app_cfg = load_config()
-    assert app_cfg.raes.enabled is True
+    assert app_cfg.raes.enabled is False
     assert app_cfg.raes.security_mode == RaesSecurityMode.NORMAL
     assert app_cfg.raes.models.j10.enabled is False
     assert app_cfg.raes.models.c09.enabled is False

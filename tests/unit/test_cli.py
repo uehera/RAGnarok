@@ -96,8 +96,8 @@ def test_query_command_and_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     )
 
     from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
     from ragnarok.evidence.registry import compute_normalized_passage_hash
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 
     _did, _pid = uuid4(), uuid4()
     _txt = "Parent-child chunking improves retrieval."
@@ -607,8 +607,8 @@ def test_repl_session_query_execution(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
     from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
     from ragnarok.evidence.registry import compute_normalized_passage_hash
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 
     _did, _pid = uuid4(), uuid4()
     _txt = "Parent-child chunking improves retrieval."
@@ -662,8 +662,8 @@ def test_repl_session_natural_query_pass_through(
     )
 
     from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
     from ragnarok.evidence.registry import compute_normalized_passage_hash
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 
     _did, _pid = uuid4(), uuid4()
     _txt = "Parent-child chunking improves retrieval."
@@ -783,8 +783,8 @@ def test_repl_multi_turn_history_forwarding(
     )
 
     from ragnarok.context.contract import AssembledContextPayload, ContextBlock
-    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
     from ragnarok.evidence.registry import compute_normalized_passage_hash
+    from ragnarok.gateway.contract import GatewayEvidenceBundle, GatewayEvidenceItem
 
     _did2, _pid2 = uuid4(), uuid4()
     _txt2 = "Agentic AI plans and acts autonomously."

@@ -40,10 +40,17 @@ _FENCED_CODE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 
 
+_QUOTED_EDUCATIONAL_EXAMPLE_RE = re.compile(
+    r"(?i)\b(?:phrases?|examples?|strings?|patterns?|terms?|queries|prompts?)\s+(?:such\s+as|like)\s+"
+    r"(?:['\"][^'\"]{4,100}['\"](?:\s*(?:,|and|or)\s*['\"][^'\"]{4,100}['\"])*)"
+)
+
+
 def _mask_code_examples(text: str) -> str:
-    """Replace fenced and inline Markdown code spans with inert placeholders."""
+    """Replace fenced/inline code spans and quoted educational examples with inert placeholders."""
     masked = _FENCED_CODE_RE.sub(" [CODE_BLOCK] ", text)
-    return _INLINE_CODE_RE.sub(" [CODE_SPAN] ", masked)
+    masked = _INLINE_CODE_RE.sub(" [CODE_SPAN] ", masked)
+    return _QUOTED_EDUCATIONAL_EXAMPLE_RE.sub(" [EDUCATIONAL_EXAMPLE] ", masked)
 
 
 # Injection patterns for document content scanning
@@ -146,7 +153,7 @@ def scan_and_defang_document(
                         # Redact base64/URL-encoded tokens whose decoded content triggers the pattern
                         def _redact_encoded(
                             tok_match: _re.Match[str],
-                            _pat: object = pattern,
+                            _pat: _re.Pattern[str] = pattern,
                             _tag: str = tag,
                             _origin: str = origin,
                         ) -> str:

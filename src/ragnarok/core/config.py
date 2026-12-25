@@ -8,6 +8,7 @@ Enforces zero hardcoded models, providers, or credentials.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tomllib
@@ -627,6 +628,10 @@ class RaesModelConfig(BaseModel):
 
 
 class RaesConfig(BaseModel):
+    locked: bool = Field(
+        default=False,
+        description="Research freeze lock preventing accidental activation of RAES-OPT in production when set in config.toml.",
+    )
     enabled: bool = Field(default=True)
     security_mode: RaesSecurityMode = Field(
         default=RaesSecurityMode.NORMAL,
@@ -753,4 +758,9 @@ def load_config(
     )
 
     app_config = AppConfig.model_validate({**toml_dict, "secrets": secrets})
+    if app_config.raes.locked and app_config.raes.enabled:
+        logging.getLogger(__name__).warning(
+            "RAES-OPT is locked (raes.locked=true); forcing raes.enabled=False in runtime config."
+        )
+        app_config.raes.enabled = False
     return app_config

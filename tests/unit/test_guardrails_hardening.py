@@ -132,8 +132,10 @@ def test_instant_telemetry_excluded_from_rag_latency() -> None:
 
 
 def test_clear_library_corpus_on_temp_db(tmp_path) -> None:
-    import duckdb
     from pathlib import Path
+
+    import duckdb
+
     from ragnarok.storage.database import clear_library_corpus, close_all_pools
 
     db_file = tmp_path / "test_lib.duckdb"
@@ -268,6 +270,7 @@ def test_phase1_output_guard_exempts_private_loopback_ips() -> None:
 
 def test_phase1_parser_rejects_oversized_file(tmp_path) -> None:
     import pytest
+
     from ragnarok.ingestion.parser import PyMuPDFParserEngine
 
     big_file = tmp_path / "huge.txt"

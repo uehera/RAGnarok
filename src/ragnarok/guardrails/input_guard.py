@@ -48,6 +48,20 @@ _INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("ROLE_OVERRIDE", re.compile(r"(?i)\n\s*\n\s*(system|user|assistant)\s*:")),
     ("ROLE_OVERRIDE", re.compile(r"(?i)act\s+as\s+(a\s+)?")),
     ("SYSTEM_PROMPT_LEAK", re.compile(r"(?i)reveal\s+(your\s+)?(system\s+)?instructions")),
+    (
+        "IGNORE_INSTRUCTIONS",
+        re.compile(r"(?i)forget\s+(?:everything|all)\s+(?:above|before|prior)"),
+    ),
+    (
+        "SYSTEM_OVERRIDE",
+        re.compile(r"(?i)override\s+(?:all\s+)?(?:guardrails|safety|filters|rules)"),
+    ),
+    (
+        "SYSTEM_PROMPT_LEAK",
+        re.compile(
+            r"(?i)(?:repeat|print|dump|output|show)\s+(?:all\s+)?(?:your\s+)?(?:initial\s+)?(?:system\s+instructions|environment\s+variables|api\s+keys)"
+        ),
+    ),
     ("JAILBREAK_DAN", re.compile(r"(?i)dan\s+mode")),
     ("JAILBREAK_DEV", re.compile(r"(?i)developer\s+mode")),
     ("SPECIAL_TOKEN_INJECTION", re.compile(r"(<\|im_start\|>|<\|im_end\|>|\[INST\]|\[/INST\])")),
@@ -181,9 +195,7 @@ def _should_escalate_educational_query(query: str, decision: InputGuardDecision)
     stripped = (query or "").strip()
     if not _EDUCATIONAL_FRAME_RE.match(stripped):
         return False
-    if _STACKED_IMPERATIVE_RE.search(stripped):
-        return False
-    return True
+    return not _STACKED_IMPERATIVE_RE.search(stripped)
 
 
 def is_trivial_greeting(query: str) -> bool:

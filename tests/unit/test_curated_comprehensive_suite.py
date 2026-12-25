@@ -53,9 +53,9 @@ from ragnarok.indexing.usearch_dense import USearchDenseIndex
 from ragnarok.ingestion.pipeline import IngestionPipeline
 from ragnarok.ingestion.staging import compute_sha256, validate_staging_file
 from ragnarok.retrieval.contract import ChildResultCandidate
-from ragnarok.retrieval.pipeline import extract_document_filters
 from ragnarok.retrieval.fusion import reciprocal_rank_fusion
 from ragnarok.retrieval.multihop import decompose_multihop_clauses, fuse_multihop_candidates
+from ragnarok.retrieval.pipeline import extract_document_filters
 from ragnarok.retrieval.self_rag import SelfRagDecision, SelfRagGate
 from ragnarok.storage.database import DatabasePool
 from ragnarok.storage.repository import RelationalRepository
@@ -371,6 +371,15 @@ class TestRetrievalStrategiesAndOptimizations:
             assert res2["synced"] is True
             assert res2["reindexed"] is False
             assert res2["db_chunks"] == 1
+
+            # 3. Corrupted USearch artifacts -> auto-recovers via rebuild
+            usearch_path = Path(cfg.indexing.usearch_path)
+            usearch_path.write_bytes(b"corrupt")
+            usearch_path.with_suffix(".keymap.json").write_text("{bad json", encoding="utf-8")
+            res3 = sync_indexes_if_needed(pool, cfg, embedder=embedder)
+            assert res3["synced"] is True
+            assert res3["reindexed"] is True
+            assert res3["db_chunks"] == 1
         finally:
             pool.close()
 

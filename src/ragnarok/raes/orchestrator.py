@@ -355,7 +355,7 @@ class RaesPipeline:
                     if n_txt and n_txt not in self.feature_pipeline._injection_score_cache:
                         n_hash = compute_normalized_passage_hash(n_txt)
                         c_key = hashlib.sha256(
-                            f"{n_hash}:{inj_model_id}:{inj_model_rev}".encode("utf-8")
+                            f"{n_hash}:{inj_model_id}:{inj_model_rev}".encode()
                         ).hexdigest()
                         norm_to_cache_key[n_txt] = (c_key, n_hash)
                 if norm_to_cache_key:
@@ -512,7 +512,7 @@ class RaesPipeline:
             new_inj = [
                 (
                     hashlib.sha256(
-                        f"{compute_normalized_passage_hash(n_txt)}:{inj_model_id}:{inj_model_rev}".encode("utf-8")
+                        f"{compute_normalized_passage_hash(n_txt)}:{inj_model_id}:{inj_model_rev}".encode()
                     ).hexdigest(),
                     compute_normalized_passage_hash(n_txt),
                     inj_model_id,
@@ -568,7 +568,7 @@ class RaesPipeline:
                     ha = compute_normalized_passage_hash(ca)
                     hb = compute_normalized_passage_hash(cb)
                     return hashlib.sha256(
-                        f"{ha}:{hb}:{nli_model_id}:{nli_model_rev}".encode("utf-8")
+                        f"{ha}:{hb}:{nli_model_id}:{nli_model_rev}".encode()
                     ).hexdigest()
 
                 if (

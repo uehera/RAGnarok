@@ -24,8 +24,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import pytest
 from pathlib import Path
+
+import pytest
 
 pytestmark = pytest.mark.skipif(
     not (Path(__file__).resolve().parents[3] / "dev" / "research" / "raes").exists(),

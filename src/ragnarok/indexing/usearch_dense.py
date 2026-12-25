@@ -33,6 +33,7 @@ class USearchDenseIndex:
         index_path: Path | str = "data/indexes/usearch/vectors.usearch",
         dtype: Literal["i8", "f16", "f32"] = "i8",
         embedder: EmbedderProtocol | None = None,
+        load_existing: bool = True,
     ) -> None:
         self.config = config if config is not None else DenseRetrievalConfig()
         self.index_path = Path(index_path)
@@ -45,7 +46,7 @@ class USearchDenseIndex:
         )
         self._key_to_uuid: dict[int, UUID] = {}
         self._uuid_to_key: dict[UUID, int] = {}
-        self.index = self._load_or_init()
+        self.index = self._load_or_init() if load_existing else self._new_raw_index()
 
     def _new_raw_index(self) -> USearchRawIndex:
         return USearchRawIndex(

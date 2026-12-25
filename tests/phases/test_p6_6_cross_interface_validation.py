@@ -86,9 +86,10 @@ def test_p6_6_api_invalid_requests_and_citation_resolution() -> None:
 @pytest.mark.asyncio
 async def test_p6_6_gateway_provider_failure_stream_interruption_and_security_rejection(tmp_path) -> None:
     """Verifies provider failure, streaming interruption, and tampered-bundle rejection at gateway."""
+    from pathlib import Path
+
     from ragnarok.core.models import Document, ParentChunk
     from ragnarok.evidence.contract import EligibilityDecisionRecord, EvidenceInstance
-    from pathlib import Path
     from ragnarok.evidence.registry import EvidenceRegistry, compute_normalized_passage_hash
     from ragnarok.storage.database import DatabasePool
     from ragnarok.storage.repository import RelationalRepository

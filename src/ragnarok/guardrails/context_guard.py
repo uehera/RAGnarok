@@ -166,7 +166,7 @@ class ContextSecurityGuard:
 
                                 def _redact_encoded(
                                     tok_match: _re.Match[str],
-                                    _pat: object = pattern,
+                                    _pat: _re.Pattern[str] = pattern,
                                     _tag: str = tag,
                                     _origin: str = origin,
                                 ) -> str:

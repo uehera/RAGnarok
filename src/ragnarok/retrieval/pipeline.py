@@ -9,6 +9,7 @@ Integrates:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -110,7 +111,11 @@ def _load_cached_dense(
             if idx is None:
                 for k in [k for k in _INDEX_CACHE if k[0] == "usearch" and k[1] == resolved]:
                     del _INDEX_CACHE[k]
-                idx = USearchDenseIndex.load(path, config=config, dtype=dtype)  # type: ignore[arg-type]
+                idx = USearchDenseIndex.load(
+                    path,
+                    config=config,
+                    dtype=dtype if dtype in ("i8", "f16", "f32") else "i8",
+                )
                 _INDEX_CACHE[key] = idx
             return idx
 
@@ -151,9 +156,10 @@ def extract_document_filters(
         for doc in docs:
             fn = doc.filename.lower()
             stem = fn.rsplit(".", 1)[0]
-            if fn in query_lower or (len(stem) > 4 and stem in query_lower):
-                if doc.filename not in matched:
-                    matched.append(doc.filename)
+            if (
+                fn in query_lower or (len(stem) > 4 and stem in query_lower)
+            ) and doc.filename not in matched:
+                matched.append(doc.filename)
     except Exception as exc:
         logger.debug("Failed to extract doc_filters from query", error=str(exc))
     return matched
@@ -273,10 +279,8 @@ def retrieve_and_assemble_context(
     # 1. Retrieval Stage
     start_retrieval = time.perf_counter()
     if status_callback is not None:
-        try:
+        with contextlib.suppress(Exception):
             status_callback("Searching indexes (BM25 + Vector)...")
-        except Exception:
-            pass
 
     cached_docs: list[Any] | None = None
     if doc_filter is None and repo:
@@ -442,10 +446,8 @@ def retrieve_and_assemble_context(
     start_rerank = time.perf_counter()
     if rerank and candidates and config.reranking.enabled:
         if status_callback is not None:
-            try:
+            with contextlib.suppress(Exception):
                 status_callback("Reranking candidates...")
-            except Exception:
-                pass
         try:
             reranker_cls = (
                 FlashRankCrossEncoder
@@ -496,10 +498,8 @@ def retrieve_and_assemble_context(
 
     if config.raes.enabled and candidates and repo is not None:
         if status_callback is not None:
-            try:
+            with contextlib.suppress(Exception):
                 status_callback("RAES-OPT screening & evidence authorization...")
-            except Exception:
-                pass
         try:
             from ragnarok.evidence import EvidenceRegistry
             from ragnarok.raes.raes_opt_config import (
@@ -571,7 +571,10 @@ def retrieve_and_assemble_context(
             telemetry = build_raes_telemetry_from_result(config, raes_res)
             if isinstance(telemetry, dict):
                 telemetry["raes_opt_active"] = True
-                telemetry["raes_opt_config_sha256"] = comp["spec"]["config_sha256"]
+                if isinstance(comp, dict):
+                    spec_dict = comp.get("spec")
+                    if isinstance(spec_dict, dict):
+                        telemetry["raes_opt_config_sha256"] = spec_dict.get("config_sha256")
             payload.raes_telemetry = telemetry
             timings["context_ms"] = (time.perf_counter() - start_ctx) * 1000.0
             return payload, candidates, timings

@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from pathlib import Path
 from typing import Any
 
 from ragnarok.calibration.calibrator import CalibrationProfile, RiskCalibrator
@@ -133,7 +132,9 @@ def build_raes_opt_components(
         risk_penalty_weight=float(spec["optimizer"]["risk_penalty_weight"]),
         min_gain_threshold=spec["optimizer"]["min_gain_threshold"],
         preserve_conflicts=bool(spec["optimizer"]["preserve_conflicts"]),
-        conflict_selection_policy=str(spec["optimizer"]["conflict_selection_policy"]),
+        conflict_selection_policy="symmetric_pair_v2"
+        if str(spec["optimizer"]["conflict_selection_policy"]) == "symmetric_pair_v2"
+        else "legacy_v1",
         eta_conflict_pair=float(spec["optimizer"]["eta_conflict_pair"]),
     )
     ablation_cfg = RaesAblationConfig(**spec["ablation"])

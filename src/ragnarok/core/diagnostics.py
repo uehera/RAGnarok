@@ -29,8 +29,8 @@ def check_critical_imports() -> bool:
     packages = [
         "pymupdf4llm",
         "duckdb",
-        "bm25s",
-        "turbovec",
+        "tantivy",
+        "usearch",
         "flashrank",
         "fastembed",
         "litellm",
@@ -76,8 +76,8 @@ def check_filesystem_paths() -> bool:
         Path("data/raw"),
         Path("data/parsed"),
         Path("data/quarantine"),
-        Path("data/indexes/bm25"),
-        Path("data/indexes/dense"),
+        Path("data/indexes/tantivy"),
+        Path("data/indexes/usearch"),
         Path("models"),
     ]
     for p in required_paths:
@@ -140,8 +140,8 @@ def print_runtime_structure() -> None:
     print("├── 📁 db/")
     print(f"│   └── {db_label}")
     print("├── 📁 indexes/")
-    print("│   ├── 📁 bm25/")
-    print("│   └── 📁 dense/")
+    print("│   ├── 📁 tantivy/")
+    print("│   └── 📁 usearch/")
     print("├── 📁 parsed/")
     print("├── 📁 quarantine/")
     print("├── 📁 raw/")

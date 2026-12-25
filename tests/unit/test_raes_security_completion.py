@@ -221,7 +221,9 @@ def test_gateway_stream_buffers_until_verified_and_blocks_forged_admitted(tmp_pa
     import asyncio
     from pathlib import Path
     from types import SimpleNamespace
+
     import pytest
+
     from ragnarok.context.contract import AssembledContextPayload, ContextBlock
     from ragnarok.core.config import GuardrailsConfig, load_config
     from ragnarok.core.models import Document, ParentChunk
@@ -235,8 +237,7 @@ def test_gateway_stream_buffers_until_verified_and_blocks_forged_admitted(tmp_pa
         compute_evidence_snapshot_hash,
     )
     from ragnarok.gateway.service import UniversalGenerationGateway
-    from ragnarok.generation.prompts import REFUSAL_MESSAGE
-    from ragnarok.guardrails.contract import OutputGuardDecision, UNGROUNDED_VIOLATION_MESSAGE
+    from ragnarok.guardrails.contract import UNGROUNDED_VIOLATION_MESSAGE, OutputGuardDecision
     from ragnarok.guardrails.output_guard import OutputGuard
     from ragnarok.storage.database import DatabasePool
     from ragnarok.storage.repository import RelationalRepository

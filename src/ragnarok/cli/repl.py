@@ -89,7 +89,7 @@ class ReplSession:
         grid.add_row("Environment", "[bold white]RAGnarok Interactive Chat Shell[/bold white]")
         grid.add_row(
             "Mode",
-            "Grounded Conversational Q&A · Citations · RAES Evidence Governance",
+            "Grounded Conversational Q&A · Citations · 4-Way Guardrails",
         )
         grid.add_row(
             "Commands",
@@ -140,7 +140,7 @@ class ReplSession:
         help_table.add_row(
             "/status",
             "Session",
-            "Show active retrieval overrides, RAES governance, and safeguard gates",
+            "Show active retrieval overrides, 4-Way Guardrails, and safeguard gates",
         )
         help_table.add_row(
             "/clear",
@@ -247,22 +247,36 @@ class ReplSession:
         table.add_row("Retrieval Strategy", self.strategy)
         table.add_row("Cross-Encoder Rerank", "on" if self.rerank_enabled else "off")
         table.add_row("Multi-Hop Bridge", "on" if self.multi_hop_enabled else "off")
-        table.add_row(
-            "RAES Governance",
-            f"enabled={cfg.raes.enabled} · mode={cfg.raes.security_mode.value} · "
-            f"fallback={cfg.raes.allow_fallback_on_error}",
-        )
-        table.add_row(
-            "Classifier Gates",
-            f"j10.enabled={cfg.raes.models.j10.enabled} · "
-            f"c09.enabled={cfg.raes.models.c09.enabled} · "
-            f"grounding_check={cfg.guardrails.enable_grounding_check}",
-        )
+        if cfg.raes.enabled:
+            table.add_row(
+                "RAES Governance",
+                f"enabled={cfg.raes.enabled} · mode={cfg.raes.security_mode.value} · "
+                f"fallback={cfg.raes.allow_fallback_on_error}",
+            )
+            table.add_row(
+                "Classifier Gates",
+                f"j10.enabled={cfg.raes.models.j10.enabled} · "
+                f"c09.enabled={cfg.raes.models.c09.enabled} · "
+                f"grounding_check={cfg.guardrails.enable_grounding_check}",
+            )
+            status_title = "[bold cyan]Session & RAES Status[/bold cyan]"
+        else:
+            table.add_row(
+                "Security Shield",
+                "4-Way Guardrails · SHA-256 Evidence Receipt (RAES-OPT locked/off)",
+            )
+            table.add_row(
+                "Guardrail Gates",
+                f"injection={cfg.guardrails.enable_injection_detection} · "
+                f"pii={cfg.guardrails.enable_pii_filter} · "
+                f"grounding_check={cfg.guardrails.enable_grounding_check}",
+            )
+            status_title = "[bold cyan]Session & Guardrail Status[/bold cyan]"
         table.add_row("Session Turns", str(self.query_count))
         self.console.print(
             Panel(
                 table,
-                title="[bold cyan]Session & RAES Status[/bold cyan]",
+                title=status_title,
                 border_style="cyan",
                 padding=(1, 2),
             )
@@ -530,20 +544,28 @@ class ReplSession:
                 self.console.print(format_footnotes_table(response.citations))
 
             # Concise Security & Grounding Audit line
-            raes_summary = format_raes_audit_summary(
-                enrich_telemetry_with_gateway(
-                    getattr(context_payload, "raes_telemetry", None),
-                    config=config,
-                    bundle=bundle,
-                    gw_res=gw_res,
+            if config.raes.enabled:
+                raes_summary = format_raes_audit_summary(
+                    enrich_telemetry_with_gateway(
+                        getattr(context_payload, "raes_telemetry", None),
+                        config=config,
+                        bundle=bundle,
+                        gw_res=gw_res,
+                    )
                 )
-            )
-            self.console.print(
-                f"\n[dim]RAES & Security Audit: Input Gateway [bold green]CLEAN[/bold green] · "
-                f"RAES [{raes_summary}] · "
-                f"Stream Sanitizer [bold green]SECURE[/bold green] ({len(response.secrets_redacted)} redacted) · "
-                f"Grounding [bold green]{'VERIFIED' if response.is_grounded else 'UNGROUNDED'}[/bold green] ({len(response.citations)} citations)[/dim]"
-            )
+                self.console.print(
+                    f"\n[dim]RAES & Security Audit: Input Gateway [bold green]CLEAN[/bold green] · "
+                    f"RAES [{raes_summary}] · "
+                    f"Stream Sanitizer [bold green]SECURE[/bold green] ({len(response.secrets_redacted)} redacted) · "
+                    f"Grounding [bold green]{'VERIFIED' if response.is_grounded else 'UNGROUNDED'}[/bold green] ({len(response.citations)} citations)[/dim]"
+                )
+            else:
+                self.console.print(
+                    f"\n[dim]Security Audit: 4-Way Guardrails [bold green]ACTIVE[/bold green] · "
+                    f"SHA-256 Evidence Receipt · "
+                    f"Stream Sanitizer [bold green]SECURE[/bold green] ({len(response.secrets_redacted)} redacted) · "
+                    f"Grounding [bold green]{'VERIFIED' if response.is_grounded else 'UNGROUNDED'}[/bold green] ({len(response.citations)} citations)[/dim]"
+                )
 
             # Clean, minimal 1-line footer
             self.console.print(

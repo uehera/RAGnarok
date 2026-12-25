@@ -9,11 +9,12 @@ Finalizes processing job lifecycles with state transitions to COMPLETED.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import structlog
 
-from ragnarok.core.config import AppConfig, resolve_repo_path
+from ragnarok.core.config import AppConfig, load_config, resolve_repo_path
 from ragnarok.core.models import ChildChunk
 from ragnarok.indexing.dense import DenseIndex, EmbedderProtocol
 from ragnarok.indexing.lexical import LexicalIndex
@@ -82,6 +83,7 @@ class ReindexService:
                 index_path=self.usearch_path,
                 dtype=self.config.indexing.usearch_dtype,
                 embedder=self.embedder,
+                load_existing=False,
             )
             usearch_idx.build(chunks)
         else:
@@ -146,6 +148,7 @@ class ReindexService:
                 index_path=self.usearch_path,
                 dtype=self.config.indexing.usearch_dtype,
                 embedder=self.embedder,
+                load_existing=False,
             )
             usearch_idx.add_chunks(new_chunks)
             self.repository.update_document_index_status(document_id, "indexed")
@@ -211,6 +214,7 @@ class ReindexService:
                 index_path=self.usearch_path,
                 dtype=self.config.indexing.usearch_dtype,
                 embedder=self.embedder,
+                load_existing=False,
             )
             if vector_keys:
                 usearch_idx.delete_keys(vector_keys)
@@ -254,7 +258,8 @@ def sync_indexes_if_needed(
     if tantivy_ready:
         try:
             tantivy_count = TantivyLexicalIndex(index_dir=tantivy_dir).index.searcher().num_docs
-        except Exception:
+        except Exception as exc:
+            logger.warning("Tantivy index check failed; scheduling reindex", error=str(exc))
             tantivy_ready = False
 
     usearch_ready = usearch_path.exists() and keymap_path.exists()
@@ -266,7 +271,8 @@ def sync_indexes_if_needed(
                 keymap_ids = {str(v) for v in raw_map.values()}
             else:
                 usearch_ready = False
-        except Exception:
+        except Exception as exc:
+            logger.warning("USearch keymap check failed; scheduling reindex", error=str(exc))
             usearch_ready = False
 
     if db_ids:

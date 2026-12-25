@@ -138,6 +138,7 @@ def _parse_html_to_markdown(file_path: Path) -> str:
 
 def _parse_docx_to_markdown(file_path: Path, max_uncompressed_bytes: int) -> str:
     import zipfile
+
     import docx
 
     with zipfile.ZipFile(file_path, "r") as zf:

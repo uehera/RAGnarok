@@ -676,7 +676,6 @@ class DebertaPromptInjectionClassifier:
 
         _max_seq, window_size, stride, max_windows = self._window_params()
         num_special = int(self._tokenizer.num_special_tokens_to_add(pair=False))
-        effective_window = max(1, window_size - num_special)
         all_full_windows: list[list[int]] = []
         owners: list[int] = []
         out = [0.0] * len(texts)

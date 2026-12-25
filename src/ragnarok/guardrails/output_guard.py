@@ -122,7 +122,9 @@ def scan_and_redact_secrets(text: str) -> tuple[str, list[str]]:
 
     ip_detected = False
 
-    _LABELED_PRIVATE_IP_PREFIX_RE = re.compile(r"(?i)\b(?:ip|host|server|endpoint)\s*[:=]\s*$")
+    labeled_private_ip_prefix_re = re.compile(
+        r"(?i)\b(?:ip|host|server|endpoint)\s*(?:[:=]|\bis\b)\s*$"
+    )
 
     def _redact_public_ipv4(match: re.Match[str]) -> str:
         nonlocal ip_detected
@@ -137,7 +139,7 @@ def scan_and_redact_secrets(text: str) -> tuple[str, list[str]]:
             return candidate
         if addr.is_private:
             prefix = sanitized[max(0, match.start() - 20) : match.start()]
-            if not _LABELED_PRIVATE_IP_PREFIX_RE.search(prefix):
+            if not labeled_private_ip_prefix_re.search(prefix):
                 return candidate
         ip_detected = True
         return "[REDACTED IP_ADDRESS]"

@@ -117,8 +117,9 @@ def test_repl_help_and_status_include_multihop_and_raes() -> None:
     out = buf.getvalue()
     assert "/multihop" in out
     assert "/status" in out
-    assert "RAES Governance" in out
-    assert "j10.enabled=False" in out
+    assert "Security Shield" in out
+    assert "4-Way Guardrails" in out
+    assert "Guardrail Gates" in out
 
 
 def test_dev_shell_and_cli_raes_command() -> None:
