@@ -55,7 +55,7 @@ _INSTANT_REPLY_GROUPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ),
         (
             "I am RAGnarok, a security-aware, document-grounded RAG assistant. I retrieve "
-            "evidence from your indexed documents (DuckDB, BM25s, and TurboVec) and "
+            "evidence from your indexed documents (DuckDB, Tantivy, and USearch INT8) and "
             "generate cited answers."
         ),
     ),
@@ -68,9 +68,10 @@ _INSTANT_REPLY_GROUPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
             "how do i use this",
         ),
         (
-            "You can upload documents (PDF, Markdown, text, code) in the Library tab, "
-            "ask questions using Hybrid, Dense, or BM25 retrieval, and inspect grounded "
-            "citations and security telemetry in the Evidence and Metrics tabs."
+            "You can upload documents (PDF, DOCX, Markdown, text, CSV, JSON, HTML, and code) "
+            "in the Library tab, ask questions using Hybrid, Dense, or Lexical retrieval, and "
+            "inspect grounded citations, SHA-256 receipts, and security telemetry in the Evidence "
+            "and Metrics tabs."
         ),
     ),
     (
@@ -82,9 +83,8 @@ _INSTANT_REPLY_GROUPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         ),
         (
             "RAGnarok is a local-first, security-aware Retrieval-Augmented Generation (RAG) "
-            "system combining DuckDB parent-child storage, BM25s sparse search, TurboVec "
-            "dense search, cross-encoder reranking, 4-way guardrails, and optional RAES "
-            "evidence screening."
+            "system combining DuckDB parent-child storage, Tantivy lexical search, USearch INT8 "
+            "dense search, FlashRank ONNX reranking, and 4-Way Guardrails."
         ),
     ),
 )
